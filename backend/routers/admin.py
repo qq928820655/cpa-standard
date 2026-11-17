@@ -551,6 +551,8 @@ class ImageKeyStatsResponse(BaseModel):
 class ImageStorageConfigResponse(BaseModel):
     storage_dir: str
     default_storage_dir: str
+    api_mode: str = "url"
+    panel_mode: str = "local"
 
 
 class ImageCapabilityResponse(BaseModel):
@@ -559,6 +561,8 @@ class ImageCapabilityResponse(BaseModel):
 
 class ImageStorageConfigUpdate(BaseModel):
     storage_dir: str
+    api_mode: Optional[str] = None
+    panel_mode: Optional[str] = None
 
 
 class OpenAIPlusQuotaRefreshConfigResponse(BaseModel):
@@ -2112,29 +2116,67 @@ def normalize_storage_dir(value: str) -> Path:
     return path
 
 
+IMAGE_STORAGE_MODES = ("url", "local")
+DEFAULT_API_IMAGE_MODE = "url"
+DEFAULT_PANEL_IMAGE_MODE = "local"
+
+
+def normalize_image_storage_mode(value: Optional[str], default: str) -> str:
+    """校验图片存储模式取值（url=只存在线地址 / local=落本地文件）"""
+    mode = normalize_optional_text(value)
+    if mode in IMAGE_STORAGE_MODES:
+        return mode
+    return default
+
+
+def load_image_storage_config() -> dict:
+    """读取图片存储配置（目录 + 两条链路的存储模式）"""
+    config = {
+        "storage_dir": str(get_default_image_storage_dir()),
+        "api_mode": DEFAULT_API_IMAGE_MODE,
+        "panel_mode": DEFAULT_PANEL_IMAGE_MODE,
+    }
+    if IMAGE_STORAGE_CONFIG_PATH.exists():
+        try:
+            data = json.loads(IMAGE_STORAGE_CONFIG_PATH.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            data = {}
+        if isinstance(data, dict):
+            if data.get("storage_dir"):
+                config["storage_dir"] = str(data["storage_dir"])
+            config["api_mode"] = normalize_image_storage_mode(
+                data.get("api_mode"), DEFAULT_API_IMAGE_MODE
+            )
+            config["panel_mode"] = normalize_image_storage_mode(
+                data.get("panel_mode"), DEFAULT_PANEL_IMAGE_MODE
+            )
+    # 目录走既有校验（不可写时回退默认目录）
+    try:
+        config["storage_dir"] = str(normalize_storage_dir(config["storage_dir"]))
+    except HTTPException:
+        config["storage_dir"] = str(normalize_storage_dir(str(get_default_image_storage_dir())))
+    return config
+
+
 def load_image_storage_dir() -> Path:
     """读取图片存储目录配置"""
-    default_dir = get_default_image_storage_dir()
-    if not IMAGE_STORAGE_CONFIG_PATH.exists():
-        return normalize_storage_dir(str(default_dir))
-
-    try:
-        data = json.loads(IMAGE_STORAGE_CONFIG_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return normalize_storage_dir(str(default_dir))
-
-    configured_dir = data.get("storage_dir") if isinstance(data, dict) else None
-    try:
-        return normalize_storage_dir(str(configured_dir or default_dir))
-    except HTTPException:
-        return normalize_storage_dir(str(default_dir))
+    return Path(load_image_storage_config()["storage_dir"])
 
 
-def save_image_storage_dir(path: Path) -> None:
-    """保存图片存储目录配置"""
+def save_image_storage_config(config: dict) -> None:
+    """保存图片存储配置（目录 + 模式）"""
     IMAGE_STORAGE_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "storage_dir": config.get("storage_dir"),
+        "api_mode": normalize_image_storage_mode(
+            config.get("api_mode"), DEFAULT_API_IMAGE_MODE
+        ),
+        "panel_mode": normalize_image_storage_mode(
+            config.get("panel_mode"), DEFAULT_PANEL_IMAGE_MODE
+        ),
+    }
     IMAGE_STORAGE_CONFIG_PATH.write_text(
-        json.dumps({"storage_dir": str(path)}, ensure_ascii=False, indent=2),
+        json.dumps(payload, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
 
@@ -2291,7 +2333,9 @@ def save_output_image_file(task_id: int, image_index: int, image: dict) -> dict:
 
 
 async def persist_output_image_file(task_id: int, image_index: int, image: dict) -> dict:
-    """异步保存输出图片到本地"""
+    """异步保存输出图片到本地；面板存储模式为 url 时跳过落盘（b64 保留在结果行）"""
+    if load_image_storage_config().get("panel_mode") == "url":
+        return {}
     try:
         return await asyncio.to_thread(save_output_image_file, task_id, image_index, image)
     except Exception:
@@ -5151,12 +5195,16 @@ async def get_image_storage_config(
         return ImageStorageConfigResponse(
             storage_dir=str(storage_dir),
             default_storage_dir=str(storage_dir),
+            api_mode=DEFAULT_API_IMAGE_MODE,
+            panel_mode=DEFAULT_PANEL_IMAGE_MODE,
         )
 
-    storage_dir = load_image_storage_dir()
+    config = load_image_storage_config()
     return ImageStorageConfigResponse(
-        storage_dir=str(storage_dir),
+        storage_dir=config["storage_dir"],
         default_storage_dir=str(get_default_image_storage_dir()),
+        api_mode=config["api_mode"],
+        panel_mode=config["panel_mode"],
     )
 
 
@@ -5169,11 +5217,22 @@ async def update_image_storage_config(
     if not has_psd_enhancement():
         raise HTTPException(status_code=503, detail="图片增强包未安装，无法修改图片存储配置")
 
-    storage_dir = normalize_storage_dir(data.storage_dir)
-    save_image_storage_dir(storage_dir)
+    config = load_image_storage_config()
+    config["storage_dir"] = str(normalize_storage_dir(data.storage_dir))
+    if data.api_mode is not None:
+        if data.api_mode not in IMAGE_STORAGE_MODES:
+            raise HTTPException(status_code=400, detail="api_mode 仅支持 url / local")
+        config["api_mode"] = data.api_mode
+    if data.panel_mode is not None:
+        if data.panel_mode not in IMAGE_STORAGE_MODES:
+            raise HTTPException(status_code=400, detail="panel_mode 仅支持 url / local")
+        config["panel_mode"] = data.panel_mode
+    save_image_storage_config(config)
     return ImageStorageConfigResponse(
-        storage_dir=str(storage_dir),
+        storage_dir=config["storage_dir"],
         default_storage_dir=str(get_default_image_storage_dir()),
+        api_mode=config["api_mode"],
+        panel_mode=config["panel_mode"],
     )
 
 

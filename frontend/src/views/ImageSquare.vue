@@ -774,10 +774,22 @@
 
     <el-dialog v-model="storageDialogVisible" title="图片存储位置" width="680px">
       <div class="storage-dialog">
-        <el-alert title="存储位置只影响后续新生成图片，不会迁移历史图片文件。" type="info" show-icon :closable="false" />
+        <el-alert title="存储位置与存储模式只影响后续新生成图片，不会迁移历史图片。" type="info" show-icon :closable="false" />
         <el-form label-position="top">
           <el-form-item label="当前存储目录">
             <el-input v-model="storageForm.storage_dir" placeholder="请输入图片存储目录" />
+          </el-form-item>
+          <el-form-item label="API 生图存储（外部调用）">
+            <el-radio-group v-model="storageForm.api_mode">
+              <el-radio label="url">在线地址（推荐）</el-radio>
+              <el-radio label="local">本地文件</el-radio>
+            </el-radio-group>
+          </el-form-item>
+          <el-form-item label="面板生图存储（光影世界）">
+            <el-radio-group v-model="storageForm.panel_mode">
+              <el-radio label="local">本地文件（推荐）</el-radio>
+              <el-radio label="url">在线地址</el-radio>
+            </el-radio-group>
           </el-form-item>
           <div class="storage-default-path">默认目录：{{ storageForm.default_storage_dir || '-' }}</div>
         </el-form>
@@ -1043,6 +1055,8 @@ const savingStorage = ref(false)
 const storageForm = reactive({
   storage_dir: '',
   default_storage_dir: '',
+  api_mode: 'url',
+  panel_mode: 'local',
 })
 const modelKeyDialogVisible = ref(false)
 const selectedKeyModel = ref(null)
@@ -2675,6 +2689,8 @@ const openStorageDialog = async () => {
     const res = await adminApi.getImageStorageConfig()
     storageForm.storage_dir = res.storage_dir || ''
     storageForm.default_storage_dir = res.default_storage_dir || ''
+    storageForm.api_mode = res.api_mode || 'url'
+    storageForm.panel_mode = res.panel_mode || 'local'
   } catch (error) {
     ElMessage.error(error.message || '加载图片存储配置失败')
   }
@@ -2687,11 +2703,17 @@ const saveStorageConfig = async () => {
   }
   savingStorage.value = true
   try {
-    const res = await adminApi.updateImageStorageConfig({ storage_dir: storageForm.storage_dir.trim() })
+    const res = await adminApi.updateImageStorageConfig({
+      storage_dir: storageForm.storage_dir.trim(),
+      api_mode: storageForm.api_mode,
+      panel_mode: storageForm.panel_mode,
+    })
     storageForm.storage_dir = res.storage_dir || storageForm.storage_dir
     storageForm.default_storage_dir = res.default_storage_dir || storageForm.default_storage_dir
+    storageForm.api_mode = res.api_mode || storageForm.api_mode
+    storageForm.panel_mode = res.panel_mode || storageForm.panel_mode
     storageDialogVisible.value = false
-    ElMessage.success('图片存储位置已更新，后续新生成图片会写入新目录')
+    ElMessage.success('图片存储配置已更新，后续新生成图片按新配置写入')
   } catch (error) {
     ElMessage.error(error.message || '保存图片存储配置失败')
   } finally {

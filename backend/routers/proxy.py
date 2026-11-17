@@ -1803,10 +1803,43 @@ async def record_external_image_call(
         await db.refresh(task)
 
         if ok:
+            api_image_mode = "url"
+            persist_output_image_file = None
+            try:
+                from routers.admin import load_image_storage_config
+
+                api_image_mode = load_image_storage_config().get("api_mode") or "url"
+                if api_image_mode == "local":
+                    from routers.admin import (
+                        persist_output_image_file,
+                    )
+            except Exception:
+                api_image_mode = "url"
+
             for index, image in enumerate(images):
-                # 按需求只保存上游返回的在线地址，不落图片本体（b64 不入库）
-                if not image["url"]:
+                # 默认只保存上游返回的在线地址，不落图片本体（b64 不入库）；
+                # 配置 api_mode=local 时额外落本地文件，失败回退为只存 URL。
+                if not image["url"] and api_image_mode != "local":
                     continue
+                local_path = None
+                file_size_bytes = None
+                image_base64 = None
+                if api_image_mode == "local":
+                    saved = await persist_output_image_file(
+                        task.id,
+                        index + 1,
+                        {
+                            "image_url": image["url"],
+                            "image_base64": image["b64"] or None,
+                            "mime_type": "image/png",
+                        },
+                    )
+                    if saved:
+                        local_path = saved.get("local_path")
+                        file_size_bytes = saved.get("file_size_bytes")
+                    elif image["b64"]:
+                        # 落盘失败时回退存 b64，保证记录可看（仅 local 模式）
+                        image_base64 = image["b64"]
                 result = ImageGenerationTaskResult(
                     task_id=task.id,
                     image_index=index + 1,
@@ -1816,6 +1849,9 @@ async def record_external_image_call(
                     model=model,
                     status="success",
                     image_url=image["url"],
+                    image_base64=image_base64,
+                    local_path=local_path,
+                    file_size_bytes=file_size_bytes,
                     duration_ms=duration_ms,
                 )
                 db.add(result)
