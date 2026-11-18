@@ -523,6 +523,16 @@
             <el-radio value="other">改为其他</el-radio>
           </el-radio-group>
         </el-form-item>
+        <el-form-item label="访问网页网址">
+          <el-radio-group v-model="batchWzUrlMode" class="batch-mode-group">
+            <el-radio value="keep">不修改</el-radio>
+            <el-radio value="set">设置为指定网址</el-radio>
+            <el-radio value="clear">清空</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="batchWzUrlMode === 'set'" label="网址内容">
+          <el-input v-model="batchWzUrl" clearable placeholder="例如 https://example.com（留空等同于清空）" />
+        </el-form-item>
         <el-form-item label="模型调整">
           <el-radio-group v-model="batchModelMode" class="batch-mode-group">
             <el-radio value="keep">不修改</el-radio>
@@ -1228,6 +1238,8 @@ const batchProxyUsername = ref('')
 const batchProxyPassword = ref('')
 const batchFakeIpMode = ref('keep')
 const batchApiTypeMode = ref('keep')
+const batchWzUrlMode = ref('keep')
+const batchWzUrl = ref('')
 const batchNewProvider = ref('')
 const batchWeight = ref(1)
 const batchSupportedModels = ref([])
@@ -2520,6 +2532,8 @@ const resetBatchForm = () => {
   batchProxyUsername.value = ''
   batchProxyPassword.value = ''
   batchFakeIpMode.value = 'keep'
+  batchWzUrlMode.value = 'keep'
+  batchWzUrl.value = ''
   batchApiTypeMode.value = 'keep'
   batchWeight.value = 1
   batchSupportedModels.value = []
@@ -2788,6 +2802,8 @@ const submitBatchUpdate = async () => {
   const shouldUpdateFakeIp = hasBatchFakeIpUpdate()
   const shouldUpdateProvider = !!normalizedNewProvider
   const shouldUpdateApiType = batchApiTypeMode.value !== 'keep'
+  const shouldUpdateWzUrl = batchWzUrlMode.value !== 'keep'
+  const normalizedWzUrl = typeof batchWzUrl.value === 'string' ? batchWzUrl.value.trim() : ''
   const modelActionLabelMap = {
     append: '追加模型',
     remove: '移除模型',
@@ -2797,7 +2813,7 @@ const submitBatchUpdate = async () => {
   const modelActionLabel = shouldUpdateModels ? modelActionLabelMap[batchModelMode.value] : ''
   const normalizedWeight = shouldUpdateWeight ? Number(batchWeight.value) : null
 
-  if (!shouldUpdateBaseUrl && !shouldUpdateModels && !shouldUpdateWeight && !shouldUpdateProxy && !shouldUpdateFakeIp && !shouldUpdateProvider && !shouldUpdateApiType) {
+  if (!shouldUpdateBaseUrl && !shouldUpdateModels && !shouldUpdateWeight && !shouldUpdateProxy && !shouldUpdateFakeIp && !shouldUpdateProvider && !shouldUpdateApiType && !shouldUpdateWzUrl) {
     ElMessage.warning('请至少选择一项要调整的内容')
     return
   }
@@ -2832,10 +2848,13 @@ const submitBatchUpdate = async () => {
     let modelResult = null
     let fakeIpResult = null
 
-    if (shouldUpdateBaseUrl || shouldUpdateModels || shouldUpdateWeight || shouldUpdateProxy || shouldUpdateProvider || shouldUpdateApiType) {
+    if (shouldUpdateBaseUrl || shouldUpdateModels || shouldUpdateWeight || shouldUpdateProxy || shouldUpdateProvider || shouldUpdateApiType || shouldUpdateWzUrl) {
       const payload = buildBatchScopePayload()
       if (shouldUpdateBaseUrl) {
         payload.base_url = normalizedBaseUrl
+      }
+      if (shouldUpdateWzUrl) {
+        payload.wz_url = batchWzUrlMode.value === 'set' ? (normalizedWzUrl || null) : null
       }
       if (shouldUpdateProxy) {
         payload.enable_proxy = batchProxyMode.value === 'enable'
@@ -2870,7 +2889,8 @@ const submitBatchUpdate = async () => {
     if (modelResult) {
       const modelActionSuffix = modelActionLabel ? `，${modelActionLabel}` : ''
       const proxyActionSuffix = shouldUpdateProxy ? `，${batchProxyMode.value === 'enable' ? '开启并设置独立代理' : '关闭独立代理'}` : ''
-      successMessages.push(`已批量更新 ${modelResult.count} 个 Key${modelActionSuffix}${proxyActionSuffix}${modelResult.auto_created_model_count ? `，自动创建 ${modelResult.auto_created_model_count} 个模型` : ''}`)
+      const wzUrlActionSuffix = shouldUpdateWzUrl ? `，${batchWzUrlMode.value === 'set' && normalizedWzUrl ? '设置访问网页网址' : '清空访问网页网址'}` : ''
+      successMessages.push(`已批量更新 ${modelResult.count} 个 Key${modelActionSuffix}${proxyActionSuffix}${wzUrlActionSuffix}${modelResult.auto_created_model_count ? `，自动创建 ${modelResult.auto_created_model_count} 个模型` : ''}`)
     }
     if (fakeIpResult) {
       successMessages.push(`已为 ${fakeIpResult.count} 个 Key${fakeIpResult.enabled ? '开启独立 fake IP' : '关闭 fake IP'}`)

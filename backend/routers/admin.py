@@ -236,6 +236,7 @@ class ApiKeyBatchUpdateModelsRequest(BaseModel):
     supported_models_mode: str = "replace"
     new_provider: Optional[str] = None  # 批量变更提供商
     api_type: Optional[str] = None
+    wz_url: Optional[str] = None  # 批量设置访问网页网址；显式传 null 清空
     enable_proxy: Optional[bool] = None
     proxy_url: Optional[str] = None
     proxy_username: Optional[str] = None
@@ -6806,15 +6807,17 @@ async def batch_update_key_models(
     should_update_supported_models = "supported_models" in provided_fields
     should_update_provider = bool(data.new_provider and data.new_provider.strip())
     should_update_api_type = "api_type" in provided_fields
+    should_update_wz_url = "wz_url" in provided_fields
     proxy_fields_set = {"enable_proxy", "proxy_url", "proxy_username", "proxy_password"}
     should_update_proxy = bool(provided_fields & proxy_fields_set)
 
     normalized_base_url = data.base_url.strip() if isinstance(data.base_url, str) else None
+    normalized_wz_url = data.wz_url.strip() if isinstance(data.wz_url, str) else data.wz_url
     normalized_api_type = normalize_api_type(data.api_type) if should_update_api_type else None
     proxy_fields = build_proxy_fields(data) if should_update_proxy else None
-    if not should_update_base_url and not should_update_weight and not should_update_supported_models and not should_update_provider and not should_update_api_type and not should_update_proxy:
+    if not should_update_base_url and not should_update_weight and not should_update_supported_models and not should_update_provider and not should_update_api_type and not should_update_proxy and not should_update_wz_url:
         raise HTTPException(status_code=400, detail="请至少选择一项要调整的内容")
-    if should_update_base_url and not normalized_base_url and not should_update_weight and not should_update_supported_models and not should_update_provider and not should_update_api_type and not should_update_proxy:
+    if should_update_base_url and not normalized_base_url and not should_update_weight and not should_update_supported_models and not should_update_provider and not should_update_api_type and not should_update_proxy and not should_update_wz_url:
         raise HTTPException(status_code=400, detail="请求地址不能为空")
 
     supported_models = []
@@ -6854,6 +6857,8 @@ async def batch_update_key_models(
             key.provider = new_provider_value
         if should_update_api_type:
             key.api_type = normalized_api_type
+        if should_update_wz_url:
+            key.wz_url = normalized_wz_url or None
         if should_update_proxy:
             key.enable_proxy = proxy_fields["enable_proxy"]
             key.proxy_url = proxy_fields["proxy_url"]
