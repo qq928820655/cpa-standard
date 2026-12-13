@@ -24,12 +24,12 @@ const clearSessionToken = () => {
 }
 
 const api = axios.create({
-  baseURL: '/api',
+  baseURL: import.meta.env.BASE_URL + 'api',
   timeout: 30000,
 })
 
 const rawApi = axios.create({
-  baseURL: '/api',
+  baseURL: import.meta.env.BASE_URL + 'api',
   timeout: 30000,
 })
 

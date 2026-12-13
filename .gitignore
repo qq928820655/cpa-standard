@@ -62,3 +62,4 @@ Thumbs.db
 .idea/
 config.local.sh
 runtime/
+frontend/dist-root/

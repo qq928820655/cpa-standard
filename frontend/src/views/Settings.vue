@@ -930,7 +930,7 @@
           <h4>2. 使用代理接口</h4>
           <p>将您的应用配置为使用本系统的代理地址：</p>
           <el-descriptions :column="1" border>
-            <el-descriptions-item label="代理地址"><code>http://127.0.0.1:8000</code></el-descriptions-item>
+            <el-descriptions-item label="代理地址"><code>{{ proxyBase }}</code></el-descriptions-item>
             <el-descriptions-item label="认证方式"><code>Authorization: Bearer {{ masterKey || 'YOUR_MASTER_KEY' }}</code></el-descriptions-item>
           </el-descriptions>
           <h4>3. 兼容接口</h4>
@@ -946,7 +946,7 @@
 
 client = OpenAI(
     api_key="{{ masterKey || 'YOUR_MASTER_KEY' }}",
-    base_url="http://127.0.0.1:8000/v1"
+    base_url="{{ proxyBase }}/v1"
 )
 
 response = client.chat.completions.create(
@@ -959,7 +959,7 @@ response = client.chat.completions.create(
 
 client = anthropic.Anthropic(
     api_key="{{ masterKey || 'YOUR_MASTER_KEY' }}",
-    base_url="http://127.0.0.1:8000"
+    base_url="{{ proxyBase }}"
 )
 
 message = client.messages.create(
@@ -969,7 +969,7 @@ message = client.messages.create(
 )</pre>
             </el-tab-pane>
             <el-tab-pane label="cURL">
-              <pre class="code-block">curl http://127.0.0.1:8000/v1/chat/completions \
+              <pre class="code-block">curl {{ proxyBase }}/v1/chat/completions \
   -H "Authorization: Bearer {{ masterKey || 'YOUR_MASTER_KEY' }}" \
   -H "Content-Type: application/json" \
   -d '{
@@ -1125,6 +1125,8 @@ const toggleCard = (key) => {
 // ─────────────────────────────────────────────────────────
 
 const masterKey = ref('')
+// 代理地址跟随实际访问地址（支持根路径与 /api/cpa 子路径两种部署）
+const proxyBase = computed(() => window.location.origin + import.meta.env.BASE_URL.replace(/\/$/, ''))
 const localMasterKey = ref('')
 const showMasterKey = ref(false)
 const loginEnabled = ref(false)

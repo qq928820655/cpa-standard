@@ -147,7 +147,7 @@ app.add_middleware(
 )
 
 # 大响应（Key 导出、任务列表等）gzip 压缩，降低预览链路传输耗时
-app.add_middleware(GZipMiddleware, minimum_size=1024)
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=1)
 
 
 @app.middleware("http")
@@ -182,7 +182,7 @@ def _guess_media_type(filepath: Path) -> str | None:
     return guessed
 
 
-def _serve_frontend_file(request_path: str) -> FileResponse:
+def _serve_frontend_file(request_path: str, accept_encoding: str = "") -> FileResponse:  # Precompressed
     if not FRONTEND_DIST_DIR.exists():
         raise HTTPException(status_code=404, detail="Frontend build not found")
 
@@ -192,6 +192,13 @@ def _serve_frontend_file(request_path: str) -> FileResponse:
         if candidate.is_file() and candidate.is_relative_to(FRONTEND_DIST_DIR):
             headers = {"Cache-Control": "no-cache"} if candidate.suffix == ".html" else {}
             media_type = _guess_media_type(candidate)
+            # Precompressed assets: build step writes <file>.gz, serve it as-is.
+            gz = candidate.with_name(candidate.name + ".gz")
+            if "gzip" in accept_encoding.lower() and gz.is_file():
+                headers = dict(headers)
+                headers["Content-Encoding"] = "gzip"
+                headers["Vary"] = "Accept-Encoding"
+                return FileResponse(gz, headers=headers, media_type=media_type)
             return FileResponse(candidate, headers=headers, media_type=media_type)
 
     return FileResponse(FRONTEND_DIST_DIR / "index.html", headers={"Cache-Control": "no-cache"})
@@ -219,13 +226,13 @@ plugin_service.early_mount_v1_routers(app)
 
 
 @app.get("/{full_path:path}", include_in_schema=False)
-async def spa_fallback(full_path: str):
+async def spa_fallback(full_path: str, request: Request):
     # API 路径（含插件在 startup 阶段注册、晚于本 fallback 的路由前缀）不落 SPA 页面
     if full_path == "api" or full_path.startswith("api/"):
         from fastapi.responses import JSONResponse
 
         return JSONResponse({"detail": "Not Found"}, status_code=404)
-    return _serve_frontend_file(full_path)
+    return _serve_frontend_file(full_path, request.headers.get("accept-encoding", ""))
 
 
 if __name__ == "__main__":
