@@ -94,7 +94,8 @@ class AdminUser(Base):
             return None
         try:
             models = json.loads(self.supported_models)
-            if isinstance(models, list) and models:
+            if isinstance(models, list):
+                # 显式空列表表示“不允许任何模型”；None 仅用于旧数据/管理员的全量语义
                 return models
         except (json.JSONDecodeError, TypeError):
             pass

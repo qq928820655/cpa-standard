@@ -5,6 +5,7 @@ from typing import Optional, Any
 from datetime import datetime
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
 import time
@@ -2212,7 +2213,7 @@ async def verify_api_key(
         raise HTTPException(status_code=401, detail="cpa_缺少认证信息")
 
     # 优先检查 master key
-    if token == settings.master_key:
+    if token and settings.master_key and hmac.compare_digest(token, settings.master_key):
         return {"auth_type": "master", "user_id": None, "supported_models": None}
 
     # 检查用户 API Key

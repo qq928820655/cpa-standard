@@ -1,12 +1,16 @@
 ﻿"""
 登录认证路由
 """
+import hmac
 import json
+import os
+import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Header
+from fastapi import APIRouter, Depends, HTTPException, Header, Request
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +23,8 @@ router = APIRouter()
 
 # 登录配置文件路径
 _LOGIN_CONFIG_PATH = Path(__file__).resolve().parent.parent / "data" / "login_config.json"
+_LOGIN_ATTEMPTS: dict[str, list[float]] = {}
+_LOGIN_LOCK = threading.Lock()
 
 
 def _read_login_config() -> dict:
@@ -35,6 +41,10 @@ def _write_login_config(config: dict):
     """写入登录配置"""
     _LOGIN_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
     _LOGIN_CONFIG_PATH.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        os.chmod(_LOGIN_CONFIG_PATH, 0o600)
+    except OSError:
+        pass
 
 
 # --------------- Pydantic 模型 ---------------
@@ -245,8 +255,8 @@ async def get_current_user_info(
 
     token = authorization.replace("Bearer ", "").strip()
 
-    # 优先检查 master key
-    if token == settings.master_key:
+    # 优先检查 master key（常量时间比较，避免时序侧信道）
+    if token and settings.master_key and hmac.compare_digest(token, settings.master_key):
         return {"is_admin": True, "user_id": None, "user": None}
 
     # 检查 session token
@@ -284,7 +294,6 @@ async def auth_status(db: AsyncSession = Depends(get_db)):
     return {
         "login_enabled": login_enabled,
         "initialized": initialized,
-        "username": user.username if user else None,
     }
 
 
@@ -296,8 +305,8 @@ async def get_login_config():
 
 
 @router.put("/config")
-async def update_login_config(req: LoginConfigRequest):
-    """更新登录配置"""
+async def update_login_config(req: LoginConfigRequest, _admin: AdminUser = Depends(_require_admin)):
+    """更新登录配置（仅管理员）"""
     config = _read_login_config()
     config["login_enabled"] = req.login_enabled
     _write_login_config(config)
@@ -340,8 +349,8 @@ async def setup_admin(req: SetupRequest, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/register", response_model=AuthResponse)
-async def register(req: RegisterRequest, db: AsyncSession = Depends(get_db)):
-    """普通用户注册（需要登录验证开启）"""
+async def register(req: RegisterRequest, _admin: AdminUser = Depends(_require_admin), db: AsyncSession = Depends(get_db)):
+    """创建普通用户（仅管理员；关闭公开自助注册）"""
     config = _read_login_config()
     if not config.get("login_enabled", False):
         raise HTTPException(status_code=403, detail="登录验证未开启，无法注册")
@@ -362,6 +371,7 @@ async def register(req: RegisterRequest, db: AsyncSession = Depends(get_db)):
         username=req.username,
         role="user",
         api_key=AdminUser.generate_api_key(),
+        supported_models=json.dumps([]),
     )
     user.set_password(req.password)
     db.add(user)
@@ -382,15 +392,28 @@ async def register(req: RegisterRequest, db: AsyncSession = Depends(get_db)):
 
 
 @router.post("/login", response_model=AuthResponse)
-async def login(req: LoginRequest, db: AsyncSession = Depends(get_db)):
-    """用户登录"""
+async def login(req: LoginRequest, request: Request, db: AsyncSession = Depends(get_db)):
+    """用户登录（按来源 IP 做轻量失败限流）"""
+    client_ip = (request.headers.get("cf-connecting-ip") or request.headers.get("x-forwarded-for", "").split(",")[0].strip() or (request.client.host if request.client else "") or "unknown")
+    now = time.time()
+    with _LOGIN_LOCK:
+        attempts = [t for t in _LOGIN_ATTEMPTS.get(client_ip, []) if now - t < 60]
+        _LOGIN_ATTEMPTS[client_ip] = attempts
+        if len(attempts) >= 5:
+            raise HTTPException(status_code=429, detail="登录尝试过于频繁，请稍后再试")
+
     result = await db.execute(
         select(AdminUser).where(AdminUser.username == req.username)
     )
     user = result.scalar_one_or_none()
 
     if user is None or not user.check_password(req.password):
+        with _LOGIN_LOCK:
+            _LOGIN_ATTEMPTS.setdefault(client_ip, []).append(now)
         raise HTTPException(status_code=401, detail="用户名或密码错误")
+
+    with _LOGIN_LOCK:
+        _LOGIN_ATTEMPTS.pop(client_ip, None)
 
     # 为已有 admin 用户补充 api_key（兼容旧数据）
     if not user.api_key:

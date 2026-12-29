@@ -2,6 +2,7 @@
 配置管理模块
 """
 import json
+import os
 import secrets
 from pathlib import Path
 from pydantic_settings import BaseSettings
@@ -204,3 +205,4 @@ if not settings.master_key:
         settings.master_key = f"cpa-{secrets.token_urlsafe(32)}"
         master_key_file.parent.mkdir(parents=True, exist_ok=True)
         master_key_file.write_text(settings.master_key)
+        os.chmod(master_key_file, 0o600)

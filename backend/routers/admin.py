@@ -1044,8 +1044,8 @@ async def verify_admin_key(authorization: str = Header(None), db=Depends(get_db)
 
     token = authorization.replace("Bearer ", "").strip()
 
-    # 优先尝试 Master Key
-    if token == settings.master_key:
+    # 优先尝试 Master Key（常量时间比较）
+    if token and settings.master_key and hmac.compare_digest(token, settings.master_key):
         return {"is_admin": True, "user_id": None}
 
     # 尝试 Session Token
@@ -4074,8 +4074,39 @@ def to_image_result_response(item: Any) -> ImageGenerationResultResponse:
     )
 
 
+def input_image_file_token(task_id: Any, index: Any) -> str:
+    """为参考图文件生成短期可校验访问令牌。"""
+    message = f"input:{int(task_id)}:{int(index)}".encode("utf-8")
+    return hmac.new(settings.master_key.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
+def input_image_file_url(task_id: Any, index: Any) -> str:
+    return f"/api/admin/image/tasks/{int(task_id)}/input/{int(index)}?token={input_image_file_token(task_id, index)}"
+
+
+def _sign_input_image_urls(task_id: Any, request_params: dict) -> dict:
+    """兼容旧任务：把历史无令牌的参考图 URL 补成带签名令牌的 URL。"""
+    urls = request_params.get("input_image_urls")
+    if not isinstance(urls, list):
+        return request_params
+    fixed = []
+    for value in urls:
+        if not isinstance(value, str):
+            fixed.append(value)
+            continue
+        match = re.fullmatch(r"/api/admin/image/tasks/(\d+)/input/(\d+)(?:\?.*)?", value)
+        if match and "token=" not in value:
+            fixed.append(input_image_file_url(int(match.group(1)), int(match.group(2))))
+        else:
+            fixed.append(value)
+    request_params = dict(request_params)
+    request_params["input_image_urls"] = fixed
+    return request_params
+
+
 def to_image_task_response(task: Any, results: Optional[List[Any]] = None) -> ImageGenerationTaskResponse:
     """转换图片任务响应"""
+    request_params = _sign_input_image_urls(task.id, load_json_object(task.request_params_json))
     return ImageGenerationTaskResponse(
         id=int(task.id),
         provider=task.provider,
@@ -4084,7 +4115,7 @@ def to_image_task_response(task: Any, results: Optional[List[Any]] = None) -> Im
         base_url=task.base_url,
         model=task.model,
         prompt=task.prompt,
-        request_params=load_json_object(task.request_params_json),
+        request_params=request_params,
         status=task.status,
         total_count=int(task.total_count or 0),
         completed_count=int(task.completed_count or 0),
@@ -4227,26 +4258,8 @@ async def apply_image_failure_policy(db: AsyncSession, api_key: Any) -> tuple[in
 # ============ 路由 ============
 
 @router.get("/master-key", response_model=MasterKeyResponse)
-async def get_master_key(
-    authorization: str = Header(None),
-    db: AsyncSession = Depends(get_db),
-):
-    """
-    获取 Master Key
-
-    安全策略：
-    - 登录验证未开启（开放模式）时，Master Key 是系统的既定认证方式，前端需要它才能工作，故放行。
-    - 登录验证已开启时，必须是已认证的管理员才能获取，避免任意访客拉取 Master Key 后越权为管理员。
-    """
-    from routers.auth import _read_login_config, get_current_user_info
-
-    login_enabled = _read_login_config().get("login_enabled", False)
-    if login_enabled:
-        # 登录模式下要求管理员身份；非管理员或未认证一律拒绝
-        info = await get_current_user_info(authorization, db)
-        if not info.get("is_admin"):
-            raise HTTPException(status_code=403, detail="需要管理员权限")
-
+async def get_master_key(_auth: dict = Depends(require_admin_access)):
+    """获取 Master Key（任何模式下都必须已认证管理员）"""
     return MasterKeyResponse(master_key=settings.master_key)
 
 
@@ -4403,7 +4416,7 @@ async def update_image_model(
 async def validate_image_generation(
     data: ImageGenerationValidateRequest,
     db: AsyncSession = Depends(get_db),
-    _: dict = Depends(verify_admin_key),
+    _: dict = Depends(require_admin_access),
 ):
     """验证指定 Key 的图片生成能力"""
     model_config = get_image_model_config(data.model)
@@ -5108,7 +5121,7 @@ async def create_image_generation(
         elif meta.get("data_url"):
             local_path = _save_input_image_file(task.id, idx + 1, meta["data_url"])
             if local_path:
-                saved_urls.append(f"/api/admin/image/tasks/{task.id}/input/{idx + 1}")
+                saved_urls.append(input_image_file_url(task.id, idx + 1))
             else:
                 saved_urls.append("")
         else:
@@ -5321,8 +5334,26 @@ async def get_image_result_file(
 async def get_input_image_file(
     task_id: int,
     index: int,
+    token: Optional[str] = Query(None),
+    authorization: Optional[str] = Header(None),
+    db: AsyncSession = Depends(get_db),
 ):
-    """读取图生图上传的参考图本地文件"""
+    """读取图生图上传的参考图：签名令牌，或已登录且有权访问该任务。"""
+    if token:
+        expected = input_image_file_token(task_id, index)
+        if hmac.compare_digest(token, expected):
+            pass
+        else:
+            token = None
+    if not token:
+        if not authorization:
+            raise HTTPException(status_code=401, detail="缺少认证信息")
+        auth_info = await verify_admin_key(authorization=authorization, db=db)
+        if not auth_info.get("is_admin"):
+            from models import ImageGenerationTask
+            task = await db.get(ImageGenerationTask, task_id)
+            if not task or task.user_id != auth_info.get("user_id"):
+                raise HTTPException(status_code=404, detail="参考图文件不存在")
     storage_dir = load_image_storage_dir()
     # 按命名规则搜索匹配文件
     for ext in (".png", ".jpg", ".jpeg", ".webp"):

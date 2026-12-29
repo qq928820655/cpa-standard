@@ -1964,17 +1964,11 @@ class ProxyService:
         try:
             content, content_type = await download(verify=True)
         except (httpx.HTTPError, ValueError) as exc:
-            error_text = str(exc).lower()
-            if "ssl" in error_text or "certificate" in error_text:
-                try:
-                    content, content_type = await download(verify=False)
-                except (httpx.HTTPError, ValueError) as retry_exc:
-                    raise ValueError(f"下载参考图失败（已尝试跳过 SSL 验证）：{retry_exc}") from retry_exc
-            else:
-                local_content = await asyncio.to_thread(self._try_load_local_image, item)
-                if local_content is not None:
-                    return local_content
-                raise ValueError(f"下载参考图失败：{exc}") from exc
+            # 不再回退 verify=False：参考图可能来自用户输入，跳过证书校验会引入 MITM 风险。
+            local_content = await asyncio.to_thread(self._try_load_local_image, item)
+            if local_content is not None:
+                return local_content
+            raise ValueError(f"下载参考图失败：{exc}") from exc
 
         mime_type = content_type.split(";")[0].strip().lower()
         if mime_type not in {"image/png", "image/jpeg", "image/webp"}:
