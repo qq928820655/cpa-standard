@@ -10,7 +10,7 @@ export const isPassphraseRequiredError = (error) => getErrorDetail(error).includ
 const promptUnlock = async () => {
   if (unlockPromise) return unlockPromise
   unlockPromise = (async () => {
-    const result = await ElMessageBox.prompt('请输入 Key 密码加密口令（仅内存缓存 10 分钟，不会保存）', '解锁 Key 密码', {
+    const result = await ElMessageBox.prompt('请输入 Key 密码加密口令（仅内存缓存 1 小时，不会保存）', '解锁 Key 密码', {
       confirmButtonText: '解锁',
       cancelButtonText: '取消',
       inputType: 'password',

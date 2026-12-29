@@ -85,7 +85,7 @@
               :type="passwordEncryptionStatus.unlocked ? 'success' : 'warning'"
               style="margin-left: 8px"
             >
-              {{ passwordEncryptionStatus.unlocked ? '已解锁（10 分钟内有效）' : '未解锁' }}
+              {{ passwordEncryptionStatus.unlocked ? '已解锁（1 小时内有效）' : '未解锁' }}
             </el-tag>
             <div class="form-tip">
               开启后 api_keys.password 只保存密文；复制密码、余额查询、任务日志回填等需要先解锁口令。口令丢失无法恢复。
@@ -2021,10 +2021,10 @@ const handleEnablePasswordEncryption = async () => {
 
 const handleUnlockPasswordEncryption = async () => {
   try {
-    const passphrase = await promptPassword('输入密码加密口令（仅内存缓存 10 分钟）', '解锁 Key 密码', '输入加密口令')
+    const passphrase = await promptPassword('输入密码加密口令（仅内存缓存 1 小时）', '解锁 Key 密码', '输入加密口令')
     passwordEncryptionSaving.value = true
     await adminApi.unlockPasswordEncryption(passphrase)
-    ElMessage.success('已解锁，10 分钟内可复制密码/使用余额查询')
+    ElMessage.success('已解锁，1 小时内可复制密码/使用余额查询')
     await loadPasswordEncryptionStatus()
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error(e.message || '解锁失败')

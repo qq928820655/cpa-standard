@@ -7628,7 +7628,7 @@ async def unlock_password_encryption(
     except PasswordCryptoError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     cache_private_key(authorization, private_key)
-    return {"unlocked": True, "ttl": 600}
+    return {"unlocked": True, "ttl": 3600}
 
 
 @router.post("/password-encryption/lock")

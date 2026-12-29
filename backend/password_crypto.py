@@ -3,7 +3,7 @@ Key 账户登录密码的可逆加密工具。
 
 设计：
 - 口令不保存；只保存 scrypt 盐/KDF 参数和 X25519 公钥。
-- 私钥仅在输入口令时派生到内存；可选按管理员会话短期缓存（默认 10 分钟）。
+- 私钥仅在输入口令时派生到内存；可选按管理员会话短期缓存（默认 1 小时）。
 - 每个密码用 X25519 SealedBox 加密，密文格式 enc:v1:<base64>。
 - 口令丢失不可恢复；修改口令必须重新加密全部密文。
 """
@@ -23,7 +23,7 @@ from nacl.public import PrivateKey, PublicKey, SealedBox
 ENC_PREFIX = "enc:v1:"
 VERIFIER_TEXT = "cpa-password-encryption-v1"
 DEFAULT_KDF_PARAMS = {"n": 32768, "r": 8, "p": 1, "dklen": 32}
-UNLOCK_TTL_SECONDS = 600
+UNLOCK_TTL_SECONDS = 3600
 
 _UNLOCKED: dict[str, tuple[bytes, float]] = {}
 _SERVICE_UNLOCKED: Optional[tuple[bytes, float]] = None
