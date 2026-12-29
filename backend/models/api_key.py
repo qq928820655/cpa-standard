@@ -62,8 +62,11 @@ class ApiKey(Base):
     # 备注
     remark: Mapped[str] = mapped_column(Text, nullable=True)
 
-    # 登录密码（用于查询余额等，为空则取系统设置的供应商默认密码）
+    # 登录密码（明文，仅在加密模块关闭时使用；为空则取系统设置的供应商默认密码）
     password: Mapped[str] = mapped_column(Text, nullable=True)
+
+    # 登录密码密文（加密模块开启时使用，格式 enc:v1:...）
+    password_enc: Mapped[str] = mapped_column(Text, nullable=True)
 
     # 网页网址（用于余额查询、图片回填等网页访问，为空则取 base_url）
     wz_url: Mapped[str] = mapped_column(String(500), nullable=True)

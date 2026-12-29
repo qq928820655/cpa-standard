@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Optional, List, Any, Dict, TypedDict
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
-from fastapi import APIRouter, Depends, HTTPException, Header, Request, Query
+from fastapi import APIRouter, Depends, HTTPException, Header, Request, Query, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select, func, or_, and_, delete as sql_delete
@@ -40,6 +40,22 @@ from services.key_check_task_service import key_check_task_service
 from services.proxy_trace_service import proxy_trace_service, normalize_trace_config
 from services.runtime_log_service import DEFAULT_LINE_LIMIT, runtime_log_buffer
 from services.protocol_routing_service import protocol_routing_service
+from password_crypto import (
+    EncryptionNotConfigured,
+    InvalidPassphrase,
+    PasswordCryptoError,
+    cache_private_key,
+    clear_unlock_cache,
+    decrypt_value,
+    derive_private_key,
+    encrypt_value,
+    export_config as export_password_encryption_config,
+    get_cached_private_key,
+    is_encrypted,
+    make_config as make_password_encryption_config,
+    validate_export_config,
+    verify_passphrase,
+)
 
 
 router = APIRouter()
@@ -144,6 +160,8 @@ class ApiKeyResponse(BaseModel):
     supported_models: List[str] = Field(default_factory=list)
     remark: Optional[str]
     password: Optional[str] = None
+    password_set: bool = False
+    password_encrypted: bool = False
     wz_url: Optional[str] = None
     created_at: datetime
     updated_at: datetime
@@ -185,6 +203,8 @@ class ApiKeyBatchImportItem(BaseModel):
 
 class ApiKeyBatchImportRequest(BaseModel):
     items: List[ApiKeyBatchImportItem]
+    encryption: Optional[dict] = None
+    passphrase: Optional[str] = None
 
 
 class ApiKeyBatchImportResponse(BaseModel):
@@ -198,6 +218,38 @@ class ApiKeyBatchImportResponse(BaseModel):
 class ApiKeyBatchExportResponse(BaseModel):
     count: int
     items: List[ApiKeyBatchImportItem]
+    encryption: Optional[dict] = None
+
+
+class PasswordEncryptionStatusResponse(BaseModel):
+    enabled: bool = False
+    configured: bool = False
+    unlocked: bool = False
+    algorithm: Optional[str] = None
+    kdf: Optional[str] = None
+
+
+class PasswordEncryptionPassphraseRequest(BaseModel):
+    passphrase: str
+
+
+class PasswordEncryptionChangeRequest(BaseModel):
+    old_passphrase: str
+    new_passphrase: str
+
+
+class PasswordRevealRequest(BaseModel):
+    passphrase: Optional[str] = None
+
+
+class PasswordRevealResponse(BaseModel):
+    password: str
+    encrypted: bool = False
+
+
+class ApiKeyRevealResponse(BaseModel):
+    api_key: str
+
 
 
 class ApiKeyBatchSetActiveRequest(BaseModel):
@@ -1372,15 +1424,84 @@ def build_batch_fake_ips(count: int) -> list[str]:
 
 
 
-def to_response(key: Any) -> ApiKeyResponse:
-    """转换为响应模型"""
+async def _get_password_encryption_row(db: AsyncSession, create: bool = False):
+    """读取/初始化单行加密配置。"""
+    from models import PasswordEncryptionConfig
+
+    row = await db.get(PasswordEncryptionConfig, 1)
+    if row is None and create:
+        row = PasswordEncryptionConfig(id=1, enabled=False, version=1, alg="x25519-sealedbox", kdf="scrypt")
+        db.add(row)
+        await db.flush()
+    return row
+
+
+def _password_encryption_dict(row: Any) -> dict:
+    if not row:
+        return {"enabled": False}
+    try:
+        params = json.loads(row.kdf_params or "{}")
+    except Exception:
+        params = {}
+    return {
+        "enabled": bool(row.enabled),
+        "version": int(row.version or 1),
+        "alg": row.alg or "x25519-sealedbox",
+        "kdf": row.kdf or "scrypt",
+        "kdf_params": params,
+        "salt": row.salt,
+        "public_key": row.public_key,
+        "verifier": row.verifier,
+    }
+
+
+def _password_encryption_enabled(row: Any) -> bool:
+    return bool(row and row.enabled and row.salt and row.public_key and row.verifier)
+
+
+def _apply_password_encryption_config(row: Any, cfg: dict) -> None:
+    row.enabled = bool(cfg.get("enabled"))
+    row.version = int(cfg.get("version") or 1)
+    row.alg = cfg.get("alg") or "x25519-sealedbox"
+    row.kdf = cfg.get("kdf") or "scrypt"
+    row.kdf_params = json.dumps(cfg.get("kdf_params") or {}, ensure_ascii=False)
+    row.salt = cfg.get("salt")
+    row.public_key = cfg.get("public_key")
+    row.verifier = cfg.get("verifier")
+    row.updated_at = datetime.utcnow()
+
+
+def _stored_password_value(key: Any) -> Optional[str]:
+    """返回数据库中当前密码值（优先密文）。"""
+    return getattr(key, "password_enc", None) or getattr(key, "password", None)
+
+
+def _set_key_password(key: Any, plaintext: Optional[str], encryption_row: Any = None) -> None:
+    """按当前加密配置写入 password / password_enc。"""
+    if plaintext is None or plaintext == "":
+        key.password = None
+        key.password_enc = None
+        return
+    if _password_encryption_enabled(encryption_row):
+        cfg = _password_encryption_dict(encryption_row)
+        key.password_enc = encrypt_value(str(plaintext), cfg)
+        key.password = None
+    else:
+        key.password = str(plaintext)
+        key.password_enc = None
+
+
+def to_response(key: Any, include_api_key: bool = True) -> ApiKeyResponse:
+    """转换为响应模型；列表场景不返回完整 API Key，密码永远不直接返回。"""
     cooldown_until = pool_manager.get_key_cooldown_until(key.id)
     cooldown_remaining_seconds = pool_manager.get_key_cooldown_remaining_seconds(key.id)
+    password_enc = getattr(key, "password_enc", None)
+    plain_password = getattr(key, "password", None)
     return ApiKeyResponse(
         id=key.id,
         name=key.name,
         provider=key.provider,
-        api_key=key.api_key,
+        api_key=key.api_key if include_api_key else "",
         api_key_masked=mask_api_key(key.api_key),
         api_type=normalize_api_type(getattr(key, "api_type", None)),
         base_url=key.base_url,
@@ -1406,19 +1527,28 @@ def to_response(key: Any) -> ApiKeyResponse:
         cache_tokens=int(getattr(key, "cache_tokens", 0) or 0),
         supported_models=loads_json_list(getattr(key, "supported_models", None)),
         remark=key.remark,
-        password=getattr(key, "password", None),
+        password=None,
+        password_set=bool(password_enc or plain_password),
+        password_encrypted=is_encrypted(password_enc),
         wz_url=getattr(key, "wz_url", None),
         created_at=key.created_at,
         updated_at=key.updated_at,
     )
 
 
-def build_key_import_item(key: Any) -> ApiKeyBatchImportItem:
-    """构建 Key 导出项"""
+def build_key_import_item(key: Any, encrypt_config: Optional[dict] = None) -> ApiKeyBatchImportItem:
+    """构建 Key 导出项；开启加密时导出 JSON 内所有 secret 字段加密。"""
+    api_key_value = key.api_key
+    proxy_password_value = getattr(key, "proxy_password", None)
+    password_value = _stored_password_value(key)
+    if encrypt_config:
+        api_key_value = encrypt_value(api_key_value, encrypt_config) or api_key_value
+        proxy_password_value = encrypt_value(proxy_password_value, encrypt_config)
+        password_value = encrypt_value(password_value, encrypt_config) if not is_encrypted(password_value) else password_value
     return ApiKeyBatchImportItem(
         name=key.name,
         provider=key.provider,
-        api_key=key.api_key,
+        api_key=api_key_value,
         api_type=normalize_api_type(getattr(key, "api_type", None)),
         base_url=key.base_url,
         is_active=key.is_active,
@@ -1426,12 +1556,12 @@ def build_key_import_item(key: Any) -> ApiKeyBatchImportItem:
         enable_proxy=bool(getattr(key, "enable_proxy", False)),
         proxy_url=getattr(key, "proxy_url", None),
         proxy_username=getattr(key, "proxy_username", None),
-        proxy_password=getattr(key, "proxy_password", None),
+        proxy_password=proxy_password_value,
         enable_fake_ip=bool(getattr(key, "enable_fake_ip", False)),
         fake_ip=getattr(key, "fake_ip", None),
         supported_models=loads_json_list(getattr(key, "supported_models", None)) or None,
         remark=key.remark,
-        password=getattr(key, "password", None),
+        password=password_value,
         wz_url=getattr(key, "wz_url", None),
     )
 
@@ -6614,7 +6744,7 @@ async def list_keys(
         keys = (await db.execute(data_query)).scalars().all()
 
     return {
-        "items": [to_response(key) for key in keys],
+        "items": [to_response(key, include_api_key=False) for key in keys],
         "total": total,
         "page": page_value,
         "limit": limit_value,
@@ -6623,15 +6753,25 @@ async def list_keys(
 
 @router.get("/keys/export", response_model=ApiKeyBatchExportResponse)
 async def export_keys(
+    key_ids: Optional[List[int]] = Query(default=None),
     db: AsyncSession = Depends(get_db),
     _: dict = Depends(require_admin_access),
 ):
-    """导出全部 API Key"""
+    """导出 API Key；开启加密后 password/api_key/proxy_password 全部输出密文。"""
     from models import ApiKey
 
-    result = await db.execute(select(ApiKey).order_by(ApiKey.id))
-    items = [build_key_import_item(item) for item in result.scalars().all()]
-    return ApiKeyBatchExportResponse(count=len(items), items=items)
+    encryption_row = await _get_password_encryption_row(db)
+    encrypt_cfg = _password_encryption_dict(encryption_row) if _password_encryption_enabled(encryption_row) else None
+    query = select(ApiKey).order_by(ApiKey.id)
+    if key_ids:
+        query = query.where(ApiKey.id.in_(key_ids))
+    result = await db.execute(query)
+    items = [build_key_import_item(item, encrypt_cfg) for item in result.scalars().all()]
+    return ApiKeyBatchExportResponse(
+        count=len(items),
+        items=items,
+        encryption=export_password_encryption_config(encrypt_cfg) if encrypt_cfg else None,
+    )
 
 
 @router.post("/keys", response_model=ApiKeyResponse)
@@ -6646,6 +6786,7 @@ async def create_key(
     supported_models, _ = await ensure_models_exist(db, data.supported_models)
     proxy_fields = build_proxy_fields(data)
     fake_ip_fields = build_fake_ip_fields(data)
+    encryption_row = await _get_password_encryption_row(db)
 
     key = ApiKey(
         name=data.name,
@@ -6657,11 +6798,12 @@ async def create_key(
         weight=data.weight,
         supported_models=dumps_json_list(supported_models),
         remark=data.remark,
-        password=data.password,
+        password=None,
         wz_url=data.wz_url,
         **proxy_fields,
         **fake_ip_fields,
     )
+    _set_key_password(key, data.password, encryption_row)
     db.add(key)
     await db.commit()
     await db.refresh(key)
@@ -6680,7 +6822,7 @@ async def import_keys(
     db: AsyncSession = Depends(get_db),
     _: dict = Depends(require_admin_access),
 ):
-    """批量导入 API Key"""
+    """批量导入 API Key；支持导入本系统导出的加密 JSON。"""
     from models import ApiKey
 
     touched_providers = set()
@@ -6688,6 +6830,34 @@ async def import_keys(
     created_count = 0
     updated_count = 0
     auto_created_model_count = 0
+
+    encryption_row = await _get_password_encryption_row(db)
+    target_enabled = _password_encryption_enabled(encryption_row)
+    target_cfg = _password_encryption_dict(encryption_row) if target_enabled else None
+
+    has_encrypted_fields = bool(data.encryption) or any(
+        is_encrypted(value)
+        for item in data.items
+        for value in (item.api_key, item.proxy_password, item.password)
+    )
+    source_cfg = None
+    source_private_key = None
+    if has_encrypted_fields:
+        if not data.passphrase:
+            raise HTTPException(status_code=400, detail="导入内容包含加密字段，请输入导出时的解密口令")
+        if data.encryption:
+            try:
+                source_cfg = validate_export_config(data.encryption)
+            except PasswordCryptoError as exc:
+                raise HTTPException(status_code=400, detail=str(exc))
+        elif target_enabled:
+            source_cfg = target_cfg
+        else:
+            raise HTTPException(status_code=400, detail="导入内容缺少加密元数据")
+        try:
+            source_private_key = derive_private_key(data.passphrase, source_cfg)
+        except PasswordCryptoError:
+            raise HTTPException(status_code=400, detail="解密口令错误")
 
     provider_values = normalize_string_list([item.provider for item in data.items])
     existing_keys_map: dict[tuple[str, str], Any] = {}
@@ -6705,12 +6875,26 @@ async def import_keys(
     auto_fake_ip_values = iter(build_batch_fake_ips(sum(1 for item in data.items if import_item_needs_auto_fake_ip(item))))
 
     for item in data.items:
+        try:
+            plain_api_key = decrypt_value(item.api_key, source_cfg, private_key=source_private_key) if is_encrypted(item.api_key) else item.api_key
+            plain_password = decrypt_value(item.password, source_cfg, private_key=source_private_key) if is_encrypted(item.password) else item.password
+            plain_proxy_password = decrypt_value(item.proxy_password, source_cfg, private_key=source_private_key) if is_encrypted(item.proxy_password) else item.proxy_password
+        except PasswordCryptoError:
+            raise HTTPException(status_code=400, detail="解密口令错误或导入文件已损坏")
+
+        # 用解密后的代理密码构造代理字段，避免把密文写进数据库
+        item_for_proxy = item.model_copy(update={
+            "api_key": plain_api_key,
+            "password": plain_password,
+            "proxy_password": plain_proxy_password,
+        })
+
         supported_models, created_models = await ensure_models_exist(db, item.supported_models)
         auto_created_model_count += len(created_models)
 
         normalized_name = normalize_optional_text(item.name)
         normalized_provider = normalize_optional_text(item.provider)
-        normalized_api_key = normalize_optional_text(item.api_key)
+        normalized_api_key = normalize_optional_text(plain_api_key)
         normalized_base_url = normalize_optional_text(item.base_url)
         if not normalized_name or not normalized_provider or not normalized_api_key or not normalized_base_url:
             raise HTTPException(status_code=400, detail="名称、提供商、API Key、请求地址不能为空")
@@ -6722,7 +6906,7 @@ async def import_keys(
         import_fields = item.model_fields_set
         should_update_proxy = bool(import_fields & {"enable_proxy", "proxy_url", "proxy_username", "proxy_password"})
         should_update_fake_ip = bool(import_fields & {"enable_fake_ip", "fake_ip"}) or generated_fake_ip is not None
-        proxy_fields = build_proxy_fields(item) if should_update_proxy else None
+        proxy_fields = build_proxy_fields(item_for_proxy) if should_update_proxy else None
         fake_ip_fields = build_import_fake_ip_fields(item, generated_fake_ip) if should_update_fake_ip else None
 
         if matched_key:
@@ -6741,7 +6925,7 @@ async def import_keys(
             if should_update_weight:
                 matched_key.weight = item.weight
             if item.password is not None:
-                matched_key.password = item.password
+                _set_key_password(matched_key, plain_password, encryption_row)
             if item.wz_url is not None:
                 matched_key.wz_url = item.wz_url
             matched_key.updated_at = datetime.utcnow()
@@ -6760,11 +6944,12 @@ async def import_keys(
             weight=item.weight if should_update_weight and item.weight is not None else 1,
             supported_models=serialized_models,
             remark=item.remark,
-            password=item.password,
+            password=None,
             wz_url=item.wz_url,
-            **(proxy_fields or build_proxy_fields(item)),
+            **(proxy_fields or build_proxy_fields(item_for_proxy)),
             **(fake_ip_fields or build_import_fake_ip_fields(item, generated_fake_ip)),
         )
+        _set_key_password(key, plain_password, encryption_row)
         db.add(key)
         processed_items.append(key)
         existing_keys_map[(normalized_name.lower(), normalized_provider.lower())] = key
@@ -6781,7 +6966,7 @@ async def import_keys(
 
     return ApiKeyBatchImportResponse(
         count=len(processed_items),
-        items=[to_response(item) for item in processed_items],
+        items=[to_response(item, include_api_key=False) for item in processed_items],
         auto_created_model_count=auto_created_model_count,
         created_count=created_count,
         updated_count=updated_count,
@@ -7204,11 +7389,254 @@ async def get_key(
     db: AsyncSession = Depends(get_db),
     _: dict = Depends(require_admin_access),
 ):
-    """获取单个 API Key"""
+    """获取单个 API Key（含完整 API Key，供单条编辑/复制使用）"""
     key = await pool_manager.get_key_by_id(db, key_id)
     if not key:
         raise HTTPException(status_code=404, detail="API Key 不存在")
-    return to_response(key)
+    return to_response(key, include_api_key=True)
+
+
+def _resolve_password_private_key(data: PasswordRevealRequest, encryption_row: Any, authorization: Optional[str]):
+    cfg = _password_encryption_dict(encryption_row)
+    if data.passphrase:
+        try:
+            private_key = verify_passphrase(data.passphrase, cfg)
+        except InvalidPassphrase:
+            raise HTTPException(status_code=403, detail="口令错误")
+        except PasswordCryptoError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        cache_private_key(authorization, private_key)
+        return private_key
+    private_key = get_cached_private_key(authorization)
+    if private_key is None:
+        raise HTTPException(status_code=403, detail="passphrase_required")
+    return private_key
+
+
+@router.post("/keys/{key_id}/password/reveal", response_model=PasswordRevealResponse)
+async def reveal_key_password(
+    key_id: int,
+    data: PasswordRevealRequest,
+    response: Response,
+    authorization: Optional[str] = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+    _: dict = Depends(require_admin_access),
+):
+    """按单条 Key 返回登录密码；需要加密口令或已解锁的管理会话。"""
+    key = await pool_manager.get_key_by_id(db, key_id)
+    if not key:
+        raise HTTPException(status_code=404, detail="API Key 不存在")
+    response.headers["Cache-Control"] = "no-store"
+
+    encryption_row = await _get_password_encryption_row(db)
+    if not _password_encryption_enabled(encryption_row):
+        if key.password_enc:
+            raise HTTPException(status_code=400, detail="密码以密文保存，但加密模块当前未开启")
+        return PasswordRevealResponse(password=key.password or "", encrypted=False)
+
+    cfg = _password_encryption_dict(encryption_row)
+    if not key.password_enc:
+        # 兼容迁移前的明文记录：首次读取时顺手加密
+        if key.password:
+            plaintext = key.password
+            _set_key_password(key, plaintext, encryption_row)
+            await db.commit()
+            return PasswordRevealResponse(password=plaintext, encrypted=True)
+        return PasswordRevealResponse(password="", encrypted=True)
+
+    private_key = _resolve_password_private_key(data, encryption_row, authorization)
+    try:
+        plaintext = decrypt_value(key.password_enc, cfg, private_key=private_key) or ""
+    except PasswordCryptoError:
+        raise HTTPException(status_code=403, detail="口令错误或密文损坏")
+    return PasswordRevealResponse(password=plaintext, encrypted=True)
+
+
+@router.post("/keys/{key_id}/api-key/reveal", response_model=ApiKeyRevealResponse)
+async def reveal_key_api_key(
+    key_id: int,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    _: dict = Depends(require_admin_access),
+):
+    """单条复制 API Key；列表接口不再返回完整 API Key。"""
+    key = await pool_manager.get_key_by_id(db, key_id)
+    if not key:
+        raise HTTPException(status_code=404, detail="API Key 不存在")
+    response.headers["Cache-Control"] = "no-store"
+    return ApiKeyRevealResponse(api_key=key.api_key)
+
+
+@router.get("/password-encryption/status", response_model=PasswordEncryptionStatusResponse)
+async def get_password_encryption_status(
+    authorization: Optional[str] = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+    _: dict = Depends(require_admin_access),
+):
+    encryption_row = await _get_password_encryption_row(db)
+    enabled = _password_encryption_enabled(encryption_row)
+    return PasswordEncryptionStatusResponse(
+        enabled=enabled,
+        configured=bool(encryption_row and encryption_row.salt and encryption_row.public_key),
+        unlocked=bool(enabled and get_cached_private_key(authorization)),
+        algorithm=(encryption_row.alg if encryption_row else None),
+        kdf=(encryption_row.kdf if encryption_row else None),
+    )
+
+
+@router.post("/password-encryption/enable")
+async def enable_password_encryption(
+    data: PasswordEncryptionPassphraseRequest,
+    db: AsyncSession = Depends(get_db),
+    _: dict = Depends(require_admin_access),
+):
+    """开启 Key 密码加密；口令不落库，只保存 KDF 参数/盐/公钥/验证密文。"""
+    from models import ApiKey
+
+    encryption_row = await _get_password_encryption_row(db, create=True)
+    if _password_encryption_enabled(encryption_row):
+        raise HTTPException(status_code=400, detail="密码加密已经开启")
+    try:
+        new_cfg = make_password_encryption_config(data.passphrase)
+    except PasswordCryptoError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    _apply_password_encryption_config(encryption_row, new_cfg)
+
+    result = await db.execute(select(ApiKey))
+    migrated = 0
+    for key in result.scalars().all():
+        if key.password is not None:
+            key.password_enc = encrypt_value(key.password, new_cfg)
+            key.password = None
+            migrated += 1
+        elif key.password_enc and not is_encrypted(key.password_enc):
+            key.password_enc = encrypt_value(key.password_enc, new_cfg)
+            migrated += 1
+    try:
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+    clear_unlock_cache()
+    return {"enabled": True, "migrated": migrated}
+
+
+@router.post("/password-encryption/disable")
+async def disable_password_encryption(
+    data: PasswordEncryptionPassphraseRequest,
+    db: AsyncSession = Depends(get_db),
+    _: dict = Depends(require_admin_access),
+):
+    """关闭加密并把全部密文解密回明文（需要当前口令）。"""
+    from models import ApiKey
+
+    encryption_row = await _get_password_encryption_row(db)
+    if not _password_encryption_enabled(encryption_row):
+        raise HTTPException(status_code=400, detail="密码加密未开启")
+    cfg = _password_encryption_dict(encryption_row)
+    try:
+        private_key = verify_passphrase(data.passphrase, cfg)
+    except InvalidPassphrase:
+        raise HTTPException(status_code=403, detail="口令错误")
+    except PasswordCryptoError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    result = await db.execute(select(ApiKey))
+    migrated = 0
+    for key in result.scalars().all():
+        if key.password_enc:
+            try:
+                plaintext = decrypt_value(key.password_enc, cfg, private_key=private_key)
+            except PasswordCryptoError:
+                await db.rollback()
+                raise HTTPException(status_code=400, detail="存在无法解密的密码记录，已中止关闭")
+            key.password = plaintext
+            key.password_enc = None
+            migrated += 1
+    encryption_row.enabled = False
+    encryption_row.salt = None
+    encryption_row.public_key = None
+    encryption_row.verifier = None
+    encryption_row.updated_at = datetime.utcnow()
+    await db.commit()
+    clear_unlock_cache()
+    return {"enabled": False, "migrated": migrated}
+
+
+@router.post("/password-encryption/change-passphrase")
+async def change_password_encryption_passphrase(
+    data: PasswordEncryptionChangeRequest,
+    db: AsyncSession = Depends(get_db),
+    _: dict = Depends(require_admin_access),
+):
+    """修改口令并重新加密全部密文（需要旧口令）。"""
+    from models import ApiKey
+
+    encryption_row = await _get_password_encryption_row(db)
+    if not _password_encryption_enabled(encryption_row):
+        raise HTTPException(status_code=400, detail="密码加密未开启")
+    old_cfg = _password_encryption_dict(encryption_row)
+    try:
+        old_private_key = verify_passphrase(data.old_passphrase, old_cfg)
+    except InvalidPassphrase:
+        raise HTTPException(status_code=403, detail="旧口令错误")
+    except PasswordCryptoError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    try:
+        new_cfg = make_password_encryption_config(data.new_passphrase)
+    except PasswordCryptoError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    result = await db.execute(select(ApiKey))
+    changed = 0
+    for key in result.scalars().all():
+        if key.password_enc:
+            try:
+                plaintext = decrypt_value(key.password_enc, old_cfg, private_key=old_private_key)
+            except PasswordCryptoError:
+                await db.rollback()
+                raise HTTPException(status_code=400, detail="存在无法解密的密码记录，已中止修改口令")
+            key.password_enc = encrypt_value(plaintext, new_cfg)
+            key.password = None
+            changed += 1
+        elif key.password is not None:
+            key.password_enc = encrypt_value(key.password, new_cfg)
+            key.password = None
+            changed += 1
+    _apply_password_encryption_config(encryption_row, new_cfg)
+    await db.commit()
+    clear_unlock_cache()
+    return {"changed": changed}
+
+
+@router.post("/password-encryption/unlock")
+async def unlock_password_encryption(
+    data: PasswordEncryptionPassphraseRequest,
+    authorization: Optional[str] = Header(default=None),
+    db: AsyncSession = Depends(get_db),
+    _: dict = Depends(require_admin_access),
+):
+    encryption_row = await _get_password_encryption_row(db)
+    if not _password_encryption_enabled(encryption_row):
+        raise HTTPException(status_code=400, detail="密码加密未开启")
+    cfg = _password_encryption_dict(encryption_row)
+    try:
+        private_key = verify_passphrase(data.passphrase, cfg)
+    except InvalidPassphrase:
+        raise HTTPException(status_code=403, detail="口令错误")
+    except PasswordCryptoError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    cache_private_key(authorization, private_key)
+    return {"unlocked": True, "ttl": 600}
+
+
+@router.post("/password-encryption/lock")
+async def lock_password_encryption(
+    authorization: Optional[str] = Header(default=None),
+    _: dict = Depends(require_admin_access),
+):
+    clear_unlock_cache(authorization)
+    return {"unlocked": False}
 
 
 @router.put("/keys/{key_id}", response_model=ApiKeyResponse)
@@ -7240,6 +7668,13 @@ async def update_key(
         for field in fake_ip_fields_set:
             update_data.pop(field, None)
         update_data.update(fake_ip_payload)
+
+    encryption_row = await _get_password_encryption_row(db)
+    if "password" in update_data:
+        password_value = update_data.pop("password")
+        # 空字符串表示清空；null/未提供表示保持不变
+        if password_value is not None:
+            _set_key_password(key, password_value, encryption_row)
 
     should_prune_models = False
     for field, value in update_data.items():

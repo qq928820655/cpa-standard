@@ -19,6 +19,7 @@ from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import settings, export_config
+from password_crypto import decrypt_stored_password
 
 logger = logging.getLogger("cpa.proxy_service")
 
@@ -2609,8 +2610,8 @@ class ProxyService:
         api_type = (getattr(api_key, "api_type", None) or "newapi").strip().lower()
         if api_type and api_type != "newapi":
             return False
-        # 优先检查 Key 自身密码
-        key_password = (getattr(api_key, "password", None) or "").strip()
+        # 优先检查 Key 自身密码（明文或密文均视为已配置）
+        key_password = getattr(api_key, "password_enc", None) or getattr(api_key, "password", None)
         if key_password:
             return True
         # 再检查供应商默认密码
@@ -2707,8 +2708,22 @@ class ProxyService:
         login_url = f"{origin}/api/user/login?turnstile="
         task_url = f"{origin}/api/task/self"
 
-        # 取密码：优先 Key 自身，其次供应商默认
-        key_password = (getattr(api_key, "password", None) or "").strip()
+        # 取密码：优先 Key 自身（密文需要管理员已解锁口令），其次供应商默认
+        stored_password = getattr(api_key, "password_enc", None) or getattr(api_key, "password", None)
+        decrypted_password = decrypt_stored_password(stored_password)
+        if stored_password and decrypted_password is None:
+            message = "Key 密码已加密，请先在系统设置中解锁口令后再使用任务日志回填"
+            return {
+                "status": "error",
+                "status_code": None,
+                "response_time_ms": 0,
+                "response_data": {"error": {"message": message}},
+                "images": [],
+                "upstream_task": {},
+                "error_message": message,
+                "failure_category": "unknown",
+            }
+        key_password = (decrypted_password or "").strip()
         if not key_password:
             from config import export_config as _ec
             provider = (getattr(api_key, "provider", "") or "").strip().lower()

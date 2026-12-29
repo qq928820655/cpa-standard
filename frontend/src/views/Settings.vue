@@ -63,6 +63,63 @@
       </div>
     </el-card>
 
+    <!-- Key 密码加密 -->
+    <el-card class="setting-card" shadow="never">
+      <template #header>
+        <div class="setting-card-header" @click="toggleCard('passwordEncryption')">
+          <div class="setting-card-header-text">
+            <div class="panel-title">Key 密码加密</div>
+            <div class="panel-subtitle">加密保存供应商 Key 的登录密码；口令不保存、不落盘，可短期内存解锁</div>
+          </div>
+          <el-icon class="setting-card-arrow" :class="{ 'is-expanded': expandedCards.passwordEncryption }"><ArrowDown /></el-icon>
+        </div>
+      </template>
+      <div v-show="expandedCards.passwordEncryption" class="setting-card-body">
+        <el-form label-width="140px">
+          <el-form-item label="当前状态">
+            <el-tag :type="passwordEncryptionStatus.enabled ? 'success' : 'info'">
+              {{ passwordEncryptionStatus.enabled ? '已开启' : '未开启' }}
+            </el-tag>
+            <el-tag
+              v-if="passwordEncryptionStatus.enabled"
+              :type="passwordEncryptionStatus.unlocked ? 'success' : 'warning'"
+              style="margin-left: 8px"
+            >
+              {{ passwordEncryptionStatus.unlocked ? '已解锁（10 分钟内有效）' : '未解锁' }}
+            </el-tag>
+            <div class="form-tip">
+              开启后 api_keys.password 只保存密文；复制密码、余额查询、任务日志回填等需要先解锁口令。口令丢失无法恢复。
+            </div>
+          </el-form-item>
+          <el-form-item label="操作">
+            <el-button
+              v-if="!passwordEncryptionStatus.enabled"
+              type="primary"
+              :loading="passwordEncryptionSaving"
+              @click="handleEnablePasswordEncryption"
+            >
+              开启加密
+            </el-button>
+            <template v-else>
+              <el-button
+                v-if="!passwordEncryptionStatus.unlocked"
+                type="primary"
+                :loading="passwordEncryptionSaving"
+                @click="handleUnlockPasswordEncryption"
+              >
+                解锁口令
+              </el-button>
+              <el-button v-else @click="handleLockPasswordEncryption">立即锁定</el-button>
+              <el-button :loading="passwordEncryptionSaving" @click="handleChangePasswordEncryption">修改口令</el-button>
+              <el-button type="danger" plain :loading="passwordEncryptionSaving" @click="handleDisablePasswordEncryption">
+                关闭并解密
+              </el-button>
+            </template>
+          </el-form-item>
+        </el-form>
+      </div>
+    </el-card>
+
     <!-- 显示设置 -->
     <el-card class="setting-card" shadow="never">
       <template #header>
@@ -1091,6 +1148,7 @@ const savedCardState = loadCardState()
 
 const expandedCards = reactive({
   auth: savedCardState.auth !== false,           // 默认展开
+  passwordEncryption: savedCardState.passwordEncryption ?? true,
   display: savedCardState.display !== false,
   providerExt: savedCardState.providerExt ?? false,
   balanceDowngrade: savedCardState.balanceDowngrade ?? false,
@@ -1130,6 +1188,8 @@ const proxyBase = computed(() => window.location.origin + import.meta.env.BASE_U
 const localMasterKey = ref('')
 const showMasterKey = ref(false)
 const loginEnabled = ref(false)
+const passwordEncryptionStatus = reactive({ enabled: false, configured: false, unlocked: false, algorithm: null, kdf: null })
+const passwordEncryptionSaving = ref(false)
 const showActualModel = ref(false)
 const modelOptions = ref([])
 const exportMeta = ref(null)
@@ -1917,6 +1977,111 @@ const openCcSwitch = async () => {
   finally { openingCcSwitch.value = false }
 }
 
+const loadPasswordEncryptionStatus = async () => {
+  try {
+    const data = await adminApi.getPasswordEncryptionStatus()
+    Object.assign(passwordEncryptionStatus, data || {})
+  } catch (e) {
+    ElMessage.error(e.message || '加载密码加密状态失败')
+  }
+}
+
+const promptPassword = async (message, title, placeholder = '输入口令') => {
+  const result = await ElMessageBox.prompt(message, title, {
+    confirmButtonText: '确定',
+    cancelButtonText: '取消',
+    inputType: 'password',
+    inputPlaceholder: placeholder,
+  })
+  return result.value
+}
+
+const handleEnablePasswordEncryption = async () => {
+  try {
+    const passphrase = await promptPassword('设置密码加密口令（至少 8 个字符，不会保存到服务器）', '开启 Key 密码加密', '输入加密口令')
+    if (!passphrase || passphrase.length < 8) {
+      ElMessage.error('口令至少 8 个字符')
+      return
+    }
+    const confirm = await promptPassword('再次输入口令确认', '确认加密口令', '再次输入口令')
+    if (confirm !== passphrase) {
+      ElMessage.error('两次输入的口令不一致')
+      return
+    }
+    passwordEncryptionSaving.value = true
+    const result = await adminApi.enablePasswordEncryption(passphrase)
+    ElMessage.success(`已开启密码加密，迁移 ${result.migrated ?? 0} 条密码`)
+    await loadPasswordEncryptionStatus()
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') ElMessage.error(e.message || '开启失败')
+  } finally {
+    passwordEncryptionSaving.value = false
+  }
+}
+
+const handleUnlockPasswordEncryption = async () => {
+  try {
+    const passphrase = await promptPassword('输入密码加密口令（仅内存缓存 10 分钟）', '解锁 Key 密码', '输入加密口令')
+    passwordEncryptionSaving.value = true
+    await adminApi.unlockPasswordEncryption(passphrase)
+    ElMessage.success('已解锁，10 分钟内可复制密码/使用余额查询')
+    await loadPasswordEncryptionStatus()
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') ElMessage.error(e.message || '解锁失败')
+  } finally {
+    passwordEncryptionSaving.value = false
+  }
+}
+
+const handleLockPasswordEncryption = async () => {
+  try {
+    await adminApi.lockPasswordEncryption()
+    ElMessage.success('已锁定')
+    await loadPasswordEncryptionStatus()
+  } catch (e) {
+    ElMessage.error(e.message || '锁定失败')
+  }
+}
+
+const handleChangePasswordEncryption = async () => {
+  try {
+    const oldPassphrase = await promptPassword('输入当前口令', '修改加密口令', '当前口令')
+    const newPassphrase = await promptPassword('输入新口令（至少 8 个字符）', '修改加密口令', '新口令')
+    if (!newPassphrase || newPassphrase.length < 8) {
+      ElMessage.error('新口令至少 8 个字符')
+      return
+    }
+    const confirm = await promptPassword('再次输入新口令确认', '确认新口令', '再次输入新口令')
+    if (confirm !== newPassphrase) {
+      ElMessage.error('两次输入的新口令不一致')
+      return
+    }
+    passwordEncryptionSaving.value = true
+    const result = await adminApi.changePasswordEncryption(oldPassphrase, newPassphrase)
+    ElMessage.success(`口令已修改，重新加密 ${result.changed ?? 0} 条密码，请重新解锁`)
+    await loadPasswordEncryptionStatus()
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') ElMessage.error(e.message || '修改口令失败')
+  } finally {
+    passwordEncryptionSaving.value = false
+  }
+}
+
+const handleDisablePasswordEncryption = async () => {
+  try {
+    const passphrase = await promptPassword('关闭加密会把所有密文解密回明文，请输入当前口令确认', '关闭 Key 密码加密', '当前口令')
+    await ElMessageBox.confirm('确定关闭加密并恢复明文保存吗？', '确认关闭', { type: 'warning' })
+    passwordEncryptionSaving.value = true
+    const result = await adminApi.disablePasswordEncryption(passphrase)
+    ElMessage.success(`已关闭加密，解密 ${result.migrated ?? 0} 条密码`)
+    await loadPasswordEncryptionStatus()
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') ElMessage.error(e.message || '关闭失败')
+  } finally {
+    passwordEncryptionSaving.value = false
+  }
+}
+
 const loadLoginConfig = async () => {
   try { const res = await authApi.getConfig(); loginEnabled.value = !!res.login_enabled } catch { loginEnabled.value = false }
 }
@@ -2097,6 +2262,7 @@ onMounted(async () => {
   await Promise.all([
     loadMasterKey(),
     loadLoginConfig(),
+    loadPasswordEncryptionStatus(),
     loadModels(),
     loadProxyTimeoutConfig(),
     loadImageAutoRefreshConfig(),

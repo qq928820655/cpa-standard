@@ -1024,19 +1024,31 @@
           <el-descriptions-item label="名称">
             <span>{{ keyDetailData.name || '-' }}</span>
             <el-button
-              v-if="keyDetailData.password"
+              v-if="keyDetailData.password_set"
               link
               size="small"
               style="margin-left: 6px; padding: 0"
-              :title="'复制登录密码'"
-              @click="copyText(keyDetailData.password).then(() => ElMessage.success('密码已复制')).catch(() => ElMessage.error('复制失败'))"
+              :title="keyDetailData.password_encrypted ? '复制登录密码（可能需要输入口令）' : '复制登录密码'"
+              @click="copyKeyPassword"
             >
               <el-icon><View /></el-icon>
             </el-button>
           </el-descriptions-item>
           <el-descriptions-item label="提供商">{{ keyDetailData.provider || '-' }}</el-descriptions-item>
           <el-descriptions-item label="API 类型">{{ getApiTypeLabel(keyDetailData.api_type) }}</el-descriptions-item>
-          <el-descriptions-item label="API Key">{{ keyDetailData.api_key_masked || '-' }}</el-descriptions-item>
+          <el-descriptions-item label="API Key">
+            <span>{{ keyDetailData.api_key_masked || '-' }}</span>
+            <el-button
+              v-if="keyDetailData.api_key"
+              link
+              size="small"
+              style="margin-left: 6px; padding: 0"
+              title="复制 API Key"
+              @click="copyText(keyDetailData.api_key).then(() => ElMessage.success('API Key 已复制')).catch(() => ElMessage.error('复制失败'))"
+            >
+              <el-icon><View /></el-icon>
+            </el-button>
+          </el-descriptions-item>
           <el-descriptions-item label="请求地址">
             <a v-if="keyDetailData.base_url" :href="keyDetailData.base_url" target="_blank" rel="noopener noreferrer" style="color:var(--el-color-primary);word-break:break-all;">{{ keyDetailData.base_url }}</a>
             <span v-else>-</span>
@@ -2403,61 +2415,77 @@ const showAddDialog = () => {
   dialogVisible.value = true
 }
 
-const showEditDialog = (row) => {
-  isEdit.value = true
-  editingId.value = row.id
-  modelKeyword.value = ''
-  quickModelInput.value = ''
-  fillForm({
-    name: row.name,
-    provider: row.provider,
-    api_type: normalizeApiType(row.api_type),
-    api_key: row.api_key,
-    base_url: row.base_url,
-    weight: row.weight,
-    enable_proxy: row.enable_proxy,
-    proxy_url: row.proxy_url || '',
-    proxy_username: row.proxy_username || '',
-    proxy_password: row.proxy_password || '',
-    enable_fake_ip: row.enable_fake_ip,
-    fake_ip: row.fake_ip || '',
-    supported_models: row.supported_models || [],
-    remark: row.remark || '',
-    password: row.password || '',
-    wz_url: row.wz_url || '',
-  })
-  dialogVisible.value = true
+const fetchKeyDetailForAction = async (row) => {
+  if (!row?.id) return row
+  return await adminApi.getKey(row.id)
 }
 
-const openDuplicateDialog = (row) => {
-  isEdit.value = false
-  editingId.value = null
-  modelKeyword.value = ''
-  quickModelInput.value = ''
-  fillForm({
-    name: createDuplicateName(row.name),
-    provider: row.provider,
-    api_type: normalizeApiType(row.api_type),
-    api_key: row.api_key,
-    base_url: row.base_url,
-    weight: row.weight,
-    enable_proxy: row.enable_proxy,
-    proxy_url: row.proxy_url || '',
-    proxy_username: row.proxy_username || '',
-    proxy_password: row.proxy_password || '',
-    enable_fake_ip: row.enable_fake_ip,
-    fake_ip: row.fake_ip || '',
-    supported_models: row.supported_models || [],
-    remark: row.remark || '',
-    password: row.password || '',
-    wz_url: row.wz_url || '',
-  })
-  dialogVisible.value = true
+const showEditDialog = async (row) => {
+  try {
+    const detail = await fetchKeyDetailForAction(row)
+    isEdit.value = true
+    editingId.value = detail.id
+    modelKeyword.value = ''
+    quickModelInput.value = ''
+    fillForm({
+      name: detail.name,
+      provider: detail.provider,
+      api_type: normalizeApiType(detail.api_type),
+      api_key: detail.api_key || '',
+      base_url: detail.base_url,
+      weight: detail.weight,
+      enable_proxy: detail.enable_proxy,
+      proxy_url: detail.proxy_url || '',
+      proxy_username: detail.proxy_username || '',
+      proxy_password: detail.proxy_password || '',
+      enable_fake_ip: detail.enable_fake_ip,
+      fake_ip: detail.fake_ip || '',
+      supported_models: detail.supported_models || [],
+      remark: detail.remark || '',
+      password: '',
+      wz_url: detail.wz_url || '',
+    })
+    dialogVisible.value = true
+  } catch (e) {
+    ElMessage.error(e.message || '加载 Key 详情失败')
+  }
+}
+
+const openDuplicateDialog = async (row) => {
+  try {
+    const detail = await fetchKeyDetailForAction(row)
+    isEdit.value = false
+    editingId.value = null
+    modelKeyword.value = ''
+    quickModelInput.value = ''
+    fillForm({
+      name: createDuplicateName(detail.name),
+      provider: detail.provider,
+      api_type: normalizeApiType(detail.api_type),
+      api_key: detail.api_key || '',
+      base_url: detail.base_url,
+      weight: detail.weight,
+      enable_proxy: detail.enable_proxy,
+      proxy_url: detail.proxy_url || '',
+      proxy_username: detail.proxy_username || '',
+      proxy_password: detail.proxy_password || '',
+      enable_fake_ip: detail.enable_fake_ip,
+      fake_ip: detail.fake_ip || '',
+      supported_models: detail.supported_models || [],
+      remark: detail.remark || '',
+      password: '',
+      wz_url: detail.wz_url || '',
+    })
+    dialogVisible.value = true
+  } catch (e) {
+    ElMessage.error(e.message || '加载 Key 详情失败')
+  }
 }
 
 const copyApiKey = async (row) => {
   try {
-    await copyText(row.api_key)
+    const detail = row?.id ? await adminApi.revealKeyApiKey(row.id) : row
+    await copyText(detail.api_key)
     ElMessage.success(`已复制 ${row.name} 的 API Key`)
   } catch (e) {
     ElMessage.error(e.message || '复制失败')
@@ -2466,10 +2494,38 @@ const copyApiKey = async (row) => {
 
 const copyKeyConfig = async (row) => {
   try {
-    const configText = JSON.stringify(buildKeyConfig(row))
+    const detail = await fetchKeyDetailForAction(row)
+    const configText = JSON.stringify(buildKeyConfig(detail))
     await copyText(configText)
     ElMessage.success(`已复制 ${row.name} 的配置，可直接粘贴到一键导入`)
   } catch (e) {
+    ElMessage.error(e.message || '复制失败')
+  }
+}
+
+const copyKeyPassword = async () => {
+  const id = keyDetailData.value?.id
+  if (!id) return
+  try {
+    let result
+    try {
+      result = await adminApi.revealKeyPassword(id)
+    } catch (e) {
+      if (!String(e.message || '').includes('passphrase_required')) {
+        throw e
+      }
+      const promptResult = await ElMessageBox.prompt('请输入密码加密口令（仅用于本次解密，不会保存）', '解锁 Key 密码', {
+        confirmButtonText: '解锁并复制',
+        cancelButtonText: '取消',
+        inputType: 'password',
+        inputPlaceholder: '输入加密口令',
+      })
+      result = await adminApi.revealKeyPassword(id, promptResult.value)
+    }
+    await copyText(result.password || '')
+    ElMessage.success('密码已复制')
+  } catch (e) {
+    if (e === 'cancel' || e === 'close') return
     ElMessage.error(e.message || '复制失败')
   }
 }
@@ -2493,27 +2549,18 @@ const copyCurrentFormConfig = async () => {
 }
 
 const exportConfigs = async () => {
-  if (selectedKeys.value.length) {
-    const content = selectedKeys.value
-      .map((item) => JSON.stringify(buildKeyConfig(item)))
-      .join('\n')
-
-    const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
-    downloadTextFile(`cpa-api-keys-${timestamp}.jsonl`, content)
-    ElMessage.success(`已导出 ${selectedKeys.value.length} 个 Key 配置`)
-    return
-  }
-
   exportingAllKeys.value = true
   try {
-    const result = await adminApi.exportKeys()
+    const selectedIds = selectedKeys.value.map((item) => Number(item?.id)).filter((id) => Number.isInteger(id) && id > 0)
+    const params = selectedIds.length ? { key_ids: selectedIds } : {}
+    const result = await adminApi.exportKeys(params)
     const items = Array.isArray(result.items) ? result.items : []
-    const content = items
-      .map((item) => JSON.stringify(buildKeyConfig(item)))
-      .join('\n')
+    const payload = { count: result.count || items.length, items }
+    if (result.encryption) payload.encryption = result.encryption
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
-    downloadTextFile(`cpa-api-keys-all-${timestamp}.jsonl`, content)
-    ElMessage.success(`已导出 ${result.count || items.length} 个 Key 配置`)
+    const scope = selectedIds.length ? 'selected' : 'all'
+    downloadTextFile(`cpa-api-keys-${scope}-${timestamp}.json`, JSON.stringify(payload, null, 2))
+    ElMessage.success(`已导出 ${result.count || items.length} 个 Key 配置${result.encryption ? '（secret 字段已加密）' : ''}`)
   } catch (e) {
     ElMessage.error(e.message)
   } finally {
@@ -2972,6 +3019,13 @@ const submitForm = async () => {
       supported_models: form.supported_models?.length ? normalizeModelNames(form.supported_models) : null,
       wz_url: (typeof form.wz_url === 'string' ? form.wz_url.trim() : form.wz_url) || null,
     }
+    if (!form.password) {
+      if (isEdit.value) {
+        delete data.password
+      } else {
+        data.password = null
+      }
+    }
     syncCustomProviders([data.provider])
     if (isEdit.value) {
       await adminApi.updateKey(editingId.value, data)
@@ -3078,45 +3132,87 @@ const handleImportFile = async (event) => {
 }
 
 const submitImport = async () => {
-  const lines = importText.value
-    .split('\n')
-    .map((item) => item.trim())
-    .filter(Boolean)
-
-  if (!lines.length) {
+  const rawText = importText.value.trim()
+  if (!rawText) {
     ElMessage.error('请输入要导入的内容')
     return
   }
 
   importing.value = true
   try {
-    let items
+    let parsedItems
+    let encryption = null
     try {
-      items = lines.map((line) => {
-        const item = JSON.parse(line)
-        const supportedModels = Array.isArray(item.supported_models)
-          ? normalizeModelNames(item.supported_models)
-          : null
-        const enableProxy = Boolean(item.enable_proxy)
-        const enableFakeIp = Boolean(item.enable_fake_ip)
-        const rawWzUrl = item.wz_url ?? item.wzurl ?? item.wzUrl ?? item.web_url ?? item.webUrl
-        return {
-          ...item,
-          api_type: normalizeApiType(item.api_type),
-          enable_proxy: enableProxy,
-          proxy_url: enableProxy ? (typeof item.proxy_url === 'string' ? item.proxy_url.trim() : item.proxy_url) : null,
-          proxy_username: enableProxy ? (typeof item.proxy_username === 'string' ? item.proxy_username.trim() : item.proxy_username) : null,
-          proxy_password: enableProxy ? (item.proxy_password || null) : null,
-          enable_fake_ip: enableFakeIp,
-          fake_ip: enableFakeIp ? (typeof item.fake_ip === 'string' ? item.fake_ip.trim() : item.fake_ip) : null,
-          supported_models: supportedModels?.length ? supportedModels : null,
-          wz_url: typeof rawWzUrl === 'string' ? rawWzUrl.trim() || null : rawWzUrl || null,
-        }
-      })
+      let whole = null
+      try {
+        whole = JSON.parse(rawText)
+      } catch {
+        whole = null
+      }
+      if (whole && typeof whole === 'object' && Array.isArray(whole.items)) {
+        parsedItems = whole.items
+        encryption = whole.encryption || null
+      } else if (Array.isArray(whole)) {
+        parsedItems = whole
+      } else if (whole && typeof whole === 'object') {
+        parsedItems = [whole]
+      } else {
+        const lines = rawText.split('\n').map((line) => line.trim()).filter(Boolean)
+        parsedItems = lines.map((line) => JSON.parse(line))
+      }
     } catch (parseError) {
       ElMessage.error(`数据格式有误，无法解析为 JSON：${parseError.message}`)
-      importing.value = false
       return
+    }
+
+    const items = parsedItems.map((item) => {
+      if (!item || typeof item !== 'object') {
+        throw new Error('导入项必须是 JSON 对象')
+      }
+      const supportedModels = Array.isArray(item.supported_models)
+        ? normalizeModelNames(item.supported_models)
+        : null
+      const enableProxy = Boolean(item.enable_proxy)
+      const enableFakeIp = Boolean(item.enable_fake_ip)
+      const rawWzUrl = item.wz_url ?? item.wzurl ?? item.wzUrl ?? item.web_url ?? item.webUrl
+      return {
+        ...item,
+        api_type: normalizeApiType(item.api_type),
+        enable_proxy: enableProxy,
+        proxy_url: enableProxy ? (typeof item.proxy_url === 'string' ? item.proxy_url.trim() : item.proxy_url) : null,
+        proxy_username: enableProxy ? (typeof item.proxy_username === 'string' ? item.proxy_username.trim() : item.proxy_username) : null,
+        proxy_password: enableProxy ? (item.proxy_password || null) : null,
+        enable_fake_ip: enableFakeIp,
+        fake_ip: enableFakeIp ? (typeof item.fake_ip === 'string' ? item.fake_ip.trim() : item.fake_ip) : null,
+        supported_models: supportedModels?.length ? supportedModels : null,
+        wz_url: typeof rawWzUrl === 'string' ? rawWzUrl.trim() || null : rawWzUrl || null,
+      }
+    })
+
+    if (!items.length) {
+      ElMessage.error('没有可导入的 Key')
+      return
+    }
+
+    const hasEncryptedFields = Boolean(encryption) || items.some((item) =>
+      [item.api_key, item.password, item.proxy_password].some((value) => typeof value === 'string' && value.startsWith('enc:v1:'))
+    )
+    let passphrase = null
+    if (hasEncryptedFields) {
+      let promptResult
+      try {
+        promptResult = await ElMessageBox.prompt('该导出文件包含加密的 secret 字段，请输入导出时设置的口令', '解密导入文件', {
+          confirmButtonText: '解密并导入',
+          cancelButtonText: '取消',
+          inputType: 'password',
+          inputPlaceholder: '输入导出时的口令',
+          inputValidator: (value) => Boolean(value) || '请输入口令',
+        })
+      } catch (e) {
+        if (e === 'cancel' || e === 'close') return
+        throw e
+      }
+      passphrase = promptResult.value
     }
 
     // 大批量分批提交，避免单个请求体过大导致超时
@@ -3133,7 +3229,10 @@ const submitImport = async () => {
       if (totalBatches > 1) {
         importProgressText.value = `正在导入第 ${batchNo}/${totalBatches} 批（共 ${items.length} 条）…`
       }
-      const result = await adminApi.importKeys(batch)
+      const payload = { items: batch }
+      if (encryption) payload.encryption = encryption
+      if (passphrase) payload.passphrase = passphrase
+      const result = await adminApi.importKeys(payload)
       totalCount += result.count || 0
       totalCreated += result.created_count || 0
       totalUpdated += result.updated_count || 0
@@ -3148,6 +3247,7 @@ const submitImport = async () => {
     await loadModelOptions()
     loadKeys()
   } catch (e) {
+    if (e === 'cancel' || e === 'close') return
     ElMessage.error(e.message)
   } finally {
     importing.value = false

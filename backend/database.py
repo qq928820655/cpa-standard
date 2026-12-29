@@ -88,6 +88,7 @@ async def init_db():
         UsageLog,
         AdminUser,
         AdminSession,
+        PasswordEncryptionConfig,
         ContentGuardEvent,
         OpenAIPlusAccount,
         OpenAIPlusUsageLog,
@@ -128,6 +129,10 @@ async def init_db():
         def has_api_key_api_type(sync_conn):
             columns = _get_table_columns(sync_conn, "api_keys")
             return any(column["name"] == "api_type" for column in columns)
+
+        def has_api_key_password_enc(sync_conn):
+            columns = _get_table_columns(sync_conn, "api_keys")
+            return any(column["name"] == "password_enc" for column in columns)
 
         def has_provider_model_priority_model_normalized(sync_conn):
             columns = _get_table_columns(sync_conn, "provider_model_priorities")
@@ -252,6 +257,9 @@ async def init_db():
 
         if not await conn.run_sync(has_api_key_api_type):
             await conn.exec_driver_sql("ALTER TABLE api_keys ADD COLUMN api_type VARCHAR(30) DEFAULT 'other'")
+
+        if not await conn.run_sync(has_api_key_password_enc):
+            await conn.exec_driver_sql("ALTER TABLE api_keys ADD COLUMN password_enc TEXT")
 
         if not await conn.run_sync(has_provider_model_priority_model_normalized):
             await conn.exec_driver_sql(

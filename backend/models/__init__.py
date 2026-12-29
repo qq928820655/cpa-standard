@@ -18,6 +18,7 @@ from .proxy_trace import ProxyTrace
 from .usage import UsageLog, UsageDailySummary
 from .admin_user import AdminUser
 from .admin_session import AdminSession
+from .password_encryption import PasswordEncryptionConfig
 
 __all__ = [
     "Base",
@@ -41,4 +42,5 @@ __all__ = [
     "UsageDailySummary",
     "AdminUser",
     "AdminSession",
+    "PasswordEncryptionConfig",
 ]
