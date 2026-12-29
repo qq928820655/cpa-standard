@@ -53,6 +53,7 @@ from password_crypto import (
     export_config as export_password_encryption_config,
     get_cached_private_key,
     is_encrypted,
+    get_service_private_key,
     make_config as make_password_encryption_config,
     validate_export_config,
     verify_passphrase,
@@ -7408,7 +7409,7 @@ def _resolve_password_private_key(data: PasswordRevealRequest, encryption_row: A
             raise HTTPException(status_code=400, detail=str(exc))
         cache_private_key(authorization, private_key)
         return private_key
-    private_key = get_cached_private_key(authorization)
+    private_key = get_cached_private_key(authorization) or get_service_private_key()
     if private_key is None:
         raise HTTPException(status_code=403, detail="passphrase_required")
     return private_key
@@ -7479,7 +7480,7 @@ async def get_password_encryption_status(
     return PasswordEncryptionStatusResponse(
         enabled=enabled,
         configured=bool(encryption_row and encryption_row.salt and encryption_row.public_key),
-        unlocked=bool(enabled and get_cached_private_key(authorization)),
+        unlocked=bool(enabled and (get_cached_private_key(authorization) or get_service_private_key())),
         algorithm=(encryption_row.alg if encryption_row else None),
         kdf=(encryption_row.kdf if encryption_row else None),
     )
