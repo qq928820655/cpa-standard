@@ -46,6 +46,7 @@ from password_crypto import (
     PasswordCryptoError,
     cache_private_key,
     clear_unlock_cache,
+    decrypt_stored_password,
     decrypt_value,
     derive_private_key,
     encrypt_value,
@@ -8654,8 +8655,15 @@ async def get_provider_balance(
     provider_ext: dict = export_config.get("provider_ext") or {}
     cfg = provider_ext.get(provider_key) or {}
 
-    # 优先用 Key 自身的密码，为空则取供应商默认密码
-    password = (getattr(key, "password", None) or "").strip()
+    # 优先用 Key 自身的密码（加密时自动用内存解锁密钥解密），为空则取供应商默认密码
+    stored_password = getattr(key, "password_enc", None) or getattr(key, "password", None)
+    if stored_password and is_encrypted(stored_password):
+        decrypted_password = decrypt_stored_password(stored_password)
+        if decrypted_password is None:
+            raise HTTPException(status_code=403, detail="passphrase_required")
+        password = decrypted_password.strip()
+    else:
+        password = (stored_password or "").strip()
     if not password:
         password = (cfg.get("password") or "").strip()
 

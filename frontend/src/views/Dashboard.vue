@@ -490,6 +490,7 @@ import { ElMessage } from 'element-plus'
 import { Coin, SortDown, SortUp, Timer } from '@element-plus/icons-vue'
 import { ArrowDown, Refresh, View } from '@element-plus/icons-vue'
 import { adminApi, statsApi, authApi, copyText } from '../api'
+import { withPasswordDecryption } from '../passwordEncryption'
 import { useDisplaySettings } from '../stores/displaySettings'
 
 const { formatToken } = useDisplaySettings()
@@ -852,7 +853,7 @@ const openKeyDetail = async (apiKeyId) => {
 const loadKeyDetailBalance = async (keyId) => {
   keyDetailBalanceLoading.value = true
   try {
-    const data = await adminApi.getProviderBalance(keyId)
+    const data = await withPasswordDecryption(() => adminApi.getProviderBalance(keyId))
     keyDetailBalance.value = data
   } catch {
     // 余额查询失败不报错，静默处理

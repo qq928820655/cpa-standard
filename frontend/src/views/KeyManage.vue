@@ -1141,6 +1141,7 @@ import { computed, ref, reactive, onMounted, onBeforeUnmount, watch, nextTick } 
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { View, ArrowDown, Plus, Search } from '@element-plus/icons-vue'
 import { adminApi, statsApi, copyText as copyTextUtil } from '../api'
+import { ensurePasswordEncryptionUnlocked, withPasswordDecryption } from '../passwordEncryption'
 
 const KEY_MANAGE_STATE_STORAGE_KEY = 'keyManageViewState'
 const FILTERS_COLLAPSED_KEY = 'keyManageFiltersCollapsed'
@@ -2763,6 +2764,13 @@ const batchCheckBalance = async () => {
     return
   }
 
+  try {
+    await ensurePasswordEncryptionUnlocked()
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') ElMessage.error(e.message || '解锁 Key 密码失败')
+    return
+  }
+
   const batchToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   currentCheckBatchToken.value = batchToken
   checkDialogVisible.value = false
@@ -2787,7 +2795,7 @@ const batchCheckBalance = async () => {
       const row = currentPageRows[idx]
       if (!row || row.check_batch_token !== batchToken) continue
       try {
-        const data = await adminApi.getProviderBalance(row.id)
+        const data = await withPasswordDecryption(() => adminApi.getProviderBalance(row.id))
         if (row.check_batch_token !== batchToken) return
         Object.assign(row, {
           check_state: 'success',
@@ -3460,7 +3468,7 @@ const loadKeyDetailLogs = async (keyId) => {
 const loadKeyDetailBalance = async (keyId) => {
   keyDetailBalanceLoading.value = true
   try {
-    const data = await adminApi.getProviderBalance(keyId)
+    const data = await withPasswordDecryption(() => adminApi.getProviderBalance(keyId))
     keyDetailBalance.value = data
   } catch {
     keyDetailBalance.value = null

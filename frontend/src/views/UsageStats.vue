@@ -709,6 +709,7 @@ import VChart from 'vue-echarts'
 import { ElMessage } from 'element-plus'
 import { View, ArrowDown } from '@element-plus/icons-vue'
 import { statsApi, adminApi, authApi, copyText } from '../api'
+import { withPasswordDecryption } from '../passwordEncryption'
 import { useDisplaySettings } from '../stores/displaySettings'
 import ImageKeyDetailDialog from '../components/ImageKeyDetailDialog.vue'
 
@@ -916,7 +917,7 @@ const openKeyDetail = async (apiKeyId) => {
 const loadKeyDetailBalance = async (keyId) => {
   keyDetailBalanceLoading.value = true
   try {
-    const data = await adminApi.getProviderBalance(keyId)
+    const data = await withPasswordDecryption(() => adminApi.getProviderBalance(keyId))
     keyDetailBalance.value = data
   } catch {
     keyDetailBalance.value = null

@@ -126,6 +126,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { View } from '@element-plus/icons-vue'
 import { adminApi, copyText } from '../api'
+import { withPasswordDecryption } from '../passwordEncryption'
 
 const props = defineProps({
   showViewAction: { type: Boolean, default: true },
@@ -231,7 +232,7 @@ const loadTasks = async (apiKeyId = detail.value?.id) => {
 const loadBalance = async (keyId) => {
   balanceLoading.value = true
   try {
-    balance.value = await adminApi.getProviderBalance(keyId)
+    balance.value = await withPasswordDecryption(() => adminApi.getProviderBalance(keyId))
   } catch {
     balance.value = null
   } finally {
