@@ -2553,13 +2553,30 @@ const exportConfigs = async () => {
   exportingAllKeys.value = true
   try {
     const selectedIds = selectedKeys.value.map((item) => Number(item?.id)).filter((id) => Number.isInteger(id) && id > 0)
-    const params = selectedIds.length ? { key_ids: selectedIds } : {}
+    const params = {}
+    let scope = 'all'
+    if (selectedIds.length) {
+      // 有勾选时优先导出勾选项
+      params.key_ids = selectedIds
+      scope = 'selected'
+    } else if (hasFilteredConditions.value) {
+      // 没有勾选但有筛选条件时，导出全部筛选结果（不只是当前页）
+      const providers = normalizeModelNames(filterProviders.value)
+      const models = normalizeModelNames(filterModels.value)
+      const keyIds = [...filterKeyIds.value]
+      const keyNames = normalizeModelNames(filterKeyNames.value)
+      if (providers.length) params.providers = providers
+      if (models.length) params.models = models
+      if (keyIds.length) params.key_ids = keyIds
+      if (keyNames.length) params.key_names = keyNames
+      if (typeof filterActive.value === 'boolean') params.is_active = filterActive.value
+      scope = 'filtered'
+    }
     const result = await adminApi.exportKeys(params)
     const items = Array.isArray(result.items) ? result.items : []
     const payload = { count: result.count || items.length, items }
     if (result.encryption) payload.encryption = result.encryption
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-')
-    const scope = selectedIds.length ? 'selected' : 'all'
     downloadTextFile(`cpa-api-keys-${scope}-${timestamp}.json`, JSON.stringify(payload, null, 2))
     ElMessage.success(`已导出 ${result.count || items.length} 个 Key 配置${result.encryption ? '（secret 字段已加密）' : ''}`)
   } catch (e) {

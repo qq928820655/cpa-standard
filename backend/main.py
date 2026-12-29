@@ -4,6 +4,7 @@ FastAPI application entrypoint.
 
 import asyncio
 import logging
+import os
 import mimetypes
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -138,9 +139,17 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+_cors_origins = [
+    o.strip()
+    for o in os.environ.get(
+        "CPA_CORS_ORIGINS",
+        "https://cpa.changzhangp.ccwu.cc,https://api.changzhangp.ccwu.cc,http://127.0.0.1:5173,http://localhost:5173",
+    ).split(",")
+    if o.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_cors_origins,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],

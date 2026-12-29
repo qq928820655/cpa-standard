@@ -6755,20 +6755,43 @@ async def list_keys(
 
 @router.get("/keys/export", response_model=ApiKeyBatchExportResponse)
 async def export_keys(
+    provider: Optional[str] = None,
+    providers: Optional[List[str]] = Query(default=None),
+    models: Optional[List[str]] = Query(default=None),
     key_ids: Optional[List[int]] = Query(default=None),
+    key_names: Optional[List[str]] = Query(default=None),
+    is_active: Optional[bool] = Query(default=None),
     db: AsyncSession = Depends(get_db),
     _: dict = Depends(require_admin_access),
 ):
-    """导出 API Key；开启加密后 password/api_key/proxy_password 全部输出密文。"""
+    """导出 API Key；支持与列表一致的筛选条件；开启加密后 secret 字段全部输出密文。"""
     from models import ApiKey
 
     encryption_row = await _get_password_encryption_row(db)
     encrypt_cfg = _password_encryption_dict(encryption_row) if _password_encryption_enabled(encryption_row) else None
+    provider_values = normalize_string_list(providers) or ([] if not provider else [provider])
+    model_values = normalize_string_list(models)
+
+    conditions = []
+    if provider_values:
+        conditions.append(ApiKey.provider.in_(provider_values))
+    identity_filters = build_key_identity_filters(ApiKey, key_ids, key_names)
+    if identity_filters:
+        conditions.append(or_(*identity_filters))
+    if is_active is not None:
+        conditions.append(ApiKey.is_active == is_active)
+
     query = select(ApiKey).order_by(ApiKey.id)
-    if key_ids:
-        query = query.where(ApiKey.id.in_(key_ids))
+    if conditions:
+        query = query.where(*conditions)
     result = await db.execute(query)
-    items = [build_key_import_item(item, encrypt_cfg) for item in result.scalars().all()]
+    keys = list(result.scalars().all())
+    if model_values:
+        keys = [
+            item for item in keys
+            if any(pool_manager.key_supports_model(item, model) for model in model_values)
+        ]
+    items = [build_key_import_item(item, encrypt_cfg) for item in keys]
     return ApiKeyBatchExportResponse(
         count=len(items),
         items=items,
